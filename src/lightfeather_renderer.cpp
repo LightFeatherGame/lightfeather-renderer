@@ -435,8 +435,9 @@ bool Renderer::Initialize(HWND hwnd, int width, int height) {
     if (!CreateRenderTarget()) return false;
     if (!CreateDepthStencil()) return false;
     if (!CreateShadersAndLayout()) return false;
-    if (!Create3DResources()) return false;
-    CreatePostProcessResources(); // optional: degrades to direct-to-back-buffer if unavailable
+    // 3D/post-process resources are created lazily on first 3D use so 2D-only
+    // games do not depend on 3D shader compilation/resources.
+    Create3DResources();
     if (!CreateVertexBuffer()) return false;
     return true;
 }
@@ -689,6 +690,9 @@ bool Renderer::CreateShadersAndLayout() {
 }
 
 bool Renderer::Create3DResources() {
+    if (m_vs3D && m_ps3D && m_layout3D && m_sceneConstants && m_rasterState3D && m_depthState3D) {
+        return true;
+    }
     UINT compileFlags = D3DCOMPILE_ENABLE_STRICTNESS;
 #ifdef _DEBUG
     compileFlags |= D3DCOMPILE_DEBUG;
@@ -972,8 +976,7 @@ void Renderer::EndShadowPass() {
     ID3D11RenderTargetView* nullRtv = nullptr;
     m_context->OMSetRenderTargets(1, &nullRtv, nullptr);
 
-    // Restore viewport for normal rendering. Leave pipeline binding to the
-    // next Begin3D/Bind2DPipeline call to avoid redundant state switches.
+    // Restore viewport and a safe 2D-capable pipeline state for flexibility.
     D3D11_VIEWPORT vp = {};
     vp.TopLeftX = 0.0f;
     vp.TopLeftY = 0.0f;
@@ -982,6 +985,7 @@ void Renderer::EndShadowPass() {
     vp.MinDepth = kMinViewportDepth;
     vp.MaxDepth = kMaxViewportDepth;
     m_context->RSSetViewports(1, &vp);
+    Bind2DPipeline();
 }
 
 bool Renderer::CreatePostProcessResources() {
@@ -1226,6 +1230,12 @@ Renderer::MeshId Renderer::CreateMesh(const Vertex3D* vertices, int vertexCount,
 void Renderer::Begin3D(const Render3DParams& params) {
     Flush(); // pending 2D geometry must finish before switching pipeline
     if (m_shadowPassActive) return;
+    if (!m_vs3D || !m_ps3D || !m_layout3D || !m_sceneConstants || !m_rasterState3D) {
+        if (!Create3DResources()) return;
+    }
+    if (m_post.enabled && !m_postVS) {
+        CreatePostProcessResources(); // optional
+    }
     if (!m_rtv || !m_dsv || !m_vs3D || !m_ps3D || !m_layout3D || !m_sceneConstants || !m_rasterState3D) {
         return;
     }
