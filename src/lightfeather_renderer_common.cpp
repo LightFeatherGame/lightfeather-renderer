@@ -214,9 +214,9 @@ bool Renderer::OnResize(int width, int height) {
         return false;
     }
 
+    if (!CreateRenderTarget()) return false;
     m_width = width;
     m_height = height;
-    if (!CreateRenderTarget()) return false;
     if (m_postVS) CreatePostProcessTargets();
     return true;
 }
