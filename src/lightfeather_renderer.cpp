@@ -345,6 +345,14 @@ constexpr UINT kVertex3DStride = sizeof(Vertex3D);
 constexpr DXGI_FORMAT kIndexFormat = DXGI_FORMAT_R32_UINT;
 constexpr DXGI_FORMAT kDepthFormat = DXGI_FORMAT_D24_UNORM_S8_UINT;
 
+// Shadow map defaults / safety limits.
+constexpr int kMinShadowMapSize = 256;
+constexpr int kMaxShadowMapSize = 8192;
+constexpr INT kShadowDepthBias = 1500;
+constexpr float kShadowDepthBiasClamp = 0.0f;
+constexpr float kShadowSlopeScaledBias = 2.0f;
+constexpr float kShadowBorderColor[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+
 // Post-processing buffer / constant layout.
 constexpr int kPostFloat4Slots = 4 * 4;
 constexpr int kBloomBufferCount = 2;
@@ -684,17 +692,17 @@ bool Renderer::Create3DResources() {
     hr = m_device->CreateRasterizerState(&rd, &m_rasterState3D);
     if (FAILED(hr)) return false;
 
-    // Shadow rasterizer: depth bias to reduce acne on low-poly geometry.
-    rd.DepthBias = 1500;
-    rd.DepthBiasClamp = 0.0f;
-    rd.SlopeScaledDepthBias = 2.0f;
+    // Shadow rasterizer: depth bias reduces acne on low-poly casters.
+    rd.DepthBias = kShadowDepthBias;
+    rd.DepthBiasClamp = kShadowDepthBiasClamp;
+    rd.SlopeScaledDepthBias = kShadowSlopeScaledBias;
     hr = m_device->CreateRasterizerState(&rd, &m_shadowRasterState);
     if (FAILED(hr)) return false;
 
     D3D11_SAMPLER_DESC ss = {};
     ss.Filter = D3D11_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT;
     ss.AddressU = ss.AddressV = ss.AddressW = D3D11_TEXTURE_ADDRESS_BORDER;
-    ss.BorderColor[0] = 1.0f; ss.BorderColor[1] = 1.0f; ss.BorderColor[2] = 1.0f; ss.BorderColor[3] = 1.0f;
+    std::memcpy(ss.BorderColor, kShadowBorderColor, sizeof(kShadowBorderColor));
     ss.ComparisonFunc = D3D11_COMPARISON_LESS_EQUAL;
     ss.MaxLOD = D3D11_FLOAT32_MAX;
     hr = m_device->CreateSamplerState(&ss, &m_shadowSampler);
@@ -766,7 +774,7 @@ bool Renderer::CreateOffscreenTarget(int width, int height, DXGI_FORMAT format,
 
 bool Renderer::CreateShadowResources(int resolution) {
     if (!m_device) return false;
-    resolution = std::clamp(resolution, 256, 8192);
+    resolution = std::clamp(resolution, kMinShadowMapSize, kMaxShadowMapSize);
     if (m_shadowSrv && m_shadowMapSize == resolution) return true;
     ReleaseShadowResources();
     m_shadowMapSize = resolution;
@@ -813,26 +821,17 @@ void Renderer::ReleaseShadowResources() {
 }
 
 bool Renderer::BeginShadowPass(const Mat4& lightViewProj, int resolution) {
-    if (!m_device || !m_context || !m_shadowVS || !m_sceneConstants) return false;
+    if (!m_device || !m_context || !m_shadowVS || !m_shadowConstants) return false;
+    if (m_in3D || m_shadowPassActive) return false;
     if (!CreateShadowResources(resolution)) return false;
     Flush();
 
     m_shadowPassActive = true;
     m_in3D = true; // reuse DrawMesh path
     m_shadowReady = false;
-    m_viewProj3D = lightViewProj; // used only for consistency; shadow shader uses its own cb
+    m_viewProj3D = lightViewProj; // shadow pass uses this as light VP
     m_scene3D = Render3DParams{};
-
-    // Upload shadow constants (light VP + identity world; world updated per draw).
-    D3D11_MAPPED_SUBRESOURCE mapped = {};
-    if (SUCCEEDED(m_context->Map(m_shadowConstants.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
-        ShadowConstants sc = {};
-        std::memcpy(sc.data, lightViewProj.m, sizeof(float) * 16);
-        const Mat4 identity;
-        std::memcpy(sc.data + 16, identity.m, sizeof(float) * 16);
-        std::memcpy(mapped.pData, &sc, sizeof(sc));
-        m_context->Unmap(m_shadowConstants.Get(), 0);
-    }
+    m_scene3D.lightViewProj = lightViewProj;
 
     ID3D11RenderTargetView* nullRtv = nullptr;
     m_context->OMSetRenderTargets(1, &nullRtv, m_shadowDsv.Get());
@@ -1123,6 +1122,7 @@ Renderer::MeshId Renderer::CreateMesh(const Vertex3D* vertices, int vertexCount,
 
 void Renderer::Begin3D(const Render3DParams& params) {
     Flush(); // pending 2D geometry must finish before switching pipeline
+    if (m_shadowPassActive) return;
     if (!m_rtv || !m_dsv || !m_vs3D || !m_ps3D || !m_layout3D || !m_sceneConstants || !m_rasterState3D) {
         return;
     }
