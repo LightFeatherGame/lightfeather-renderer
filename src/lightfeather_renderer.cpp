@@ -1251,7 +1251,11 @@ void Renderer::Begin3D(const Render3DParams& params) {
     m_context->OMSetBlendState(m_blendState.Get(), kOpaqueBlendFactor, kAllSamplesMask);
     m_context->RSSetState(m_rasterState3D.Get());
     float clearColor[4] = { m_clearColor.r, m_clearColor.g, m_clearColor.b, m_clearColor.a };
-    m_context->ClearRenderTargetView(rtv, clearColor);
+    // When post is inactive we render directly to the backbuffer, which was
+    // already cleared in BeginFrame. Clear only the scene target in post mode.
+    if (m_postActive) {
+        m_context->ClearRenderTargetView(rtv, clearColor);
+    }
     m_context->ClearDepthStencilView(m_dsv.Get(), D3D11_CLEAR_DEPTH, kDepthClearValue, 0);
 
     D3D11_VIEWPORT vp = {};
