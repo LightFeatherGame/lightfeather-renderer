@@ -64,7 +64,7 @@ cbuffer Scene : register(b0) {
     float4 uCameraPos;
     float4 uTint;
     float4 uShadowParams;  // x = enabled, y = bias, z = strength, w = map size
-    float4 uShadowParams2; // x = normal bias
+    float4 uShadowParams2; // x = normal bias, y = specular, z = shininess, w = emissive
 };
 struct VSInput {
     float3 pos : POSITION;
@@ -107,12 +107,23 @@ float SampleShadow(float4 shadowPos, float ndl) {
 float4 PSMain(PSInput input, bool facing : SV_IsFrontFace) : SV_TARGET {
     float3 n = normalize(input.nrm);
     if (!facing) n = -n;
-    float ndl = saturate(dot(n, normalize(uLightDir.xyz)));
+    float3 l = normalize(uLightDir.xyz);
+    float ndl = saturate(dot(n, l));
     float sky = saturate(n.y * 0.5 + 0.5);
     float3 ambient = uAmbientColor.rgb * lerp(0.62, 1.0, sky);
     float shadow = SampleShadow(input.shadowPos, ndl);
     float sun = ndl * lerp(1.0, shadow, saturate(uShadowParams.z));
-    float3 lit = input.col.rgb * (ambient + uLightColor.rgb * sun) * uTint.rgb;
+
+    float3 viewDir = normalize(uCameraPos.xyz - input.worldPos);
+    float3 halfDir = normalize(l + viewDir);
+    float specPow = max(uShadowParams2.z, 1.0);
+    float spec = pow(saturate(dot(n, halfDir)), specPow) * uShadowParams2.y;
+    spec *= lerp(0.15, 1.0, shadow); // keep a little rim/spec in penumbra
+    float fresnel = pow(1.0 - saturate(dot(n, viewDir)), 4.0) * uShadowParams2.y * 0.35;
+
+    float3 base = input.col.rgb * uTint.rgb;
+    float3 lit = base * (ambient + uLightColor.rgb * sun) + uLightColor.rgb * (spec + fresnel);
+    lit += base * uShadowParams2.w; // emissive
     float dist = distance(input.worldPos, uCameraPos.xyz);
     float fog = saturate((dist - uFogParams.x) / max(uFogParams.y - uFogParams.x, 0.001));
     lit = lerp(lit, uFogColor.rgb, fog * uFogParams.z);
@@ -1160,7 +1171,7 @@ void Renderer::Begin3D(const Render3DParams& params) {
     m_context->PSSetSamplers(1, 1, &shadowSampler);
 }
 
-void Renderer::ApplySceneConstants(const Mat4& world, const Color& tint) {
+void Renderer::ApplySceneConstants(const Mat4& world, const Color& tint, const MaterialParams& material) {
     SceneConstants sc = {};
     std::memcpy(&sc.data[0], m_viewProj3D.m, sizeof(float) * 16);
     std::memcpy(&sc.data[16], world.m, sizeof(float) * 16);
@@ -1196,6 +1207,9 @@ void Renderer::ApplySceneConstants(const Mat4& world, const Color& tint) {
     sc.data[kShadowParamsSlot * 4 + 2] = m_scene3D.shadowStrength;
     sc.data[kShadowParamsSlot * 4 + 3] = m_scene3D.shadowMapSize;
     sc.data[kShadowParams2Slot * 4 + 0] = m_scene3D.shadowNormalBias;
+    sc.data[kShadowParams2Slot * 4 + 1] = material.specular;
+    sc.data[kShadowParams2Slot * 4 + 2] = material.shininess;
+    sc.data[kShadowParams2Slot * 4 + 3] = material.emissive;
 
     D3D11_MAPPED_SUBRESOURCE mapped = {};
     if (SUCCEEDED(m_context->Map(m_sceneConstants.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
@@ -1208,6 +1222,10 @@ void Renderer::ApplySceneConstants(const Mat4& world, const Color& tint) {
 }
 
 void Renderer::DrawMesh(MeshId mesh, const Mat4& world, const Color& tint) {
+    DrawMesh(mesh, world, tint, MaterialParams{});
+}
+
+void Renderer::DrawMesh(MeshId mesh, const Mat4& world, const Color& tint, const MaterialParams& material) {
     if (!m_in3D || mesh == InvalidMesh || mesh > m_meshes.size()) return;
     const Mesh& m = m_meshes[mesh - 1];
 
@@ -1222,8 +1240,10 @@ void Renderer::DrawMesh(MeshId mesh, const Mat4& world, const Color& tint) {
         }
         ID3D11Buffer* cb = m_shadowConstants.Get();
         m_context->VSSetConstantBuffers(kFirstResourceSlot, 1, &cb);
+        m_stats.shadowDraws++;
     } else {
-        ApplySceneConstants(world, tint);
+        ApplySceneConstants(world, tint, material);
+        m_stats.meshDraws++;
     }
 
     UINT stride = kVertex3DStride;
@@ -1233,6 +1253,8 @@ void Renderer::DrawMesh(MeshId mesh, const Mat4& world, const Color& tint) {
     m_context->IASetVertexBuffers(kFirstResourceSlot, 1, &vb, &stride, &offset);
     m_context->IASetIndexBuffer(ib, kIndexFormat, 0);
     m_context->DrawIndexed(m.indexCount, 0, 0);
+    m_stats.drawCalls++;
+    m_stats.triangles += m.indexCount / 3;
 }
 
 void Renderer::Bind2DPipeline() {
@@ -1427,6 +1449,7 @@ void Renderer::BeginFrame(const Color& clear) {
     m_in3D = false;
     m_postActive = false;
     m_clearColor = clear;
+    m_stats = RenderStats{};
     m_vertices.clear();
     m_batchTexture = m_whiteTexture;
     m_clipStack.clear();
@@ -1451,6 +1474,8 @@ void Renderer::Flush() {
             ? m_textureViews[m_batchTexture - 1].Get() : nullptr;
     m_context->PSSetShaderResources(0, 1, &view);
     m_context->Draw(static_cast<UINT>(m_vertices.size()), 0);
+    m_stats.drawCalls++;
+    m_stats.triangles += static_cast<uint32_t>(m_vertices.size() / 3);
 
     m_vertices.clear();
 }

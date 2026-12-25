@@ -11,7 +11,7 @@ using Microsoft::WRL::ComPtr;
 
 namespace lightfeather {
 
-inline constexpr const char* kRendererVersion = "1.3.0";
+inline constexpr const char* kRendererVersion = "1.4.0";
 
 struct Color {
     float r, g, b, a;
@@ -29,6 +29,22 @@ struct Vertex3D {
     float x, y, z;
     float nx, ny, nz;
     float r, g, b, a;
+};
+
+// Per-draw surface parameters for the 3D pass.
+struct MaterialParams {
+    float specular = 0.0f;    // 0 = matte, 1 = mirror-like spec response
+    float shininess = 32.0f;  // Blinn-Phong exponent
+    float emissive = 0.0f;    // unlit self-illumination (0..1+)
+    float _pad = 0.0f;
+};
+
+// Per-frame renderer counters (reset in BeginFrame).
+struct RenderStats {
+    uint32_t drawCalls = 0;
+    uint32_t triangles = 0;
+    uint32_t meshDraws = 0;
+    uint32_t shadowDraws = 0;
 };
 
 // Lighting, fog and camera state for one 3D pass.
@@ -110,7 +126,11 @@ public:
     // Draws a mesh with a world transform and multiplicative tint.
     void DrawMesh(MeshId mesh, const Mat4& world,
                   const Color& tint = Color{ 1.0f, 1.0f, 1.0f, 1.0f });
+    void DrawMesh(MeshId mesh, const Mat4& world, const Color& tint,
+                  const MaterialParams& material);
     void End3D();
+
+    const RenderStats& Stats() const { return m_stats; }
 
     // --- Post-processing ---
     void SetPostProcess(const PostProcessParams& params);
@@ -181,7 +201,7 @@ private:
     void RenderPostProcess();
     void UpdatePostConstants(const void* data, size_t size);
     void Bind2DPipeline();
-    void ApplySceneConstants(const Mat4& world, const Color& tint);
+    void ApplySceneConstants(const Mat4& world, const Color& tint, const MaterialParams& material);
     void SetBatchTexture(TextureId texture);
     void Flush();
 
@@ -227,6 +247,7 @@ private:
     Mat4 m_viewProj3D;
     bool m_in3D = false;
     Color m_clearColor = Color{ 0.0f, 0.0f, 0.0f, 1.0f };
+    RenderStats m_stats;
 
     // Directional shadow map
     ComPtr<ID3D11Texture2D> m_shadowTexture;

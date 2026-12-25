@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file.
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0] - 2026-12-25
+
+### Added
+- Per-draw MaterialParams for 3D meshes (specular, shininess, emissive) with Blinn-Phong/specular+fresnel shading.
+- Per-frame RenderStats (drawCalls, 	riangles, meshDraws, shadowDraws) exposed via Renderer::Stats().
+
 ## [1.3.0] - 2026-12-25
 
 ### Added

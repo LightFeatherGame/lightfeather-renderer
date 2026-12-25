@@ -5,6 +5,8 @@
 DirectX 11 renderer library for LightFeather Engine: device/swapchain, embedded HLSL shaders, batched 2D rectangles/textures, indexed 3D meshes and post-processing.
 
 ## 3D meshes
+- Per-draw materials: MaterialParams (specular, shininess, emissive) with Blinn-Phong specular/fresnel in the 3D shader.
+- Frame stats: Renderer::Stats() returns draw calls, triangles, mesh draws and shadow draws.
 - Directional shadow mapping: BeginShadowPass(lightViewProj, resolution) / EndShadowPass() builds a depth map, then Render3DParams (shadowsEnabled, lightViewProj, shadowBias, shadowNormalBias, shadowStrength, shadowMapSize) enables PCF 3x3 shadows in the main pass.
 - `Vertex3D` (position, normal, RGBA), `Render3DParams` (view/projection, camera, sun light, ambient, distance fog), `CreateMesh`, `Begin3D`, `DrawMesh`, `End3D`.
 - Depth buffer `D24_UNORM_S8_UINT`, two-sided lighting (back faces flip normals), alpha blending. `End3D()` restores the 2D pipeline.
