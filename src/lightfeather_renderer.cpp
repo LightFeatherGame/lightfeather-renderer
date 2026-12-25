@@ -972,7 +972,8 @@ void Renderer::EndShadowPass() {
     ID3D11RenderTargetView* nullRtv = nullptr;
     m_context->OMSetRenderTargets(1, &nullRtv, nullptr);
 
-    // Restore viewport for normal rendering.
+    // Restore viewport for normal rendering. Leave pipeline binding to the
+    // next Begin3D/Bind2DPipeline call to avoid redundant state switches.
     D3D11_VIEWPORT vp = {};
     vp.TopLeftX = 0.0f;
     vp.TopLeftY = 0.0f;
@@ -981,8 +982,6 @@ void Renderer::EndShadowPass() {
     vp.MinDepth = kMinViewportDepth;
     vp.MaxDepth = kMaxViewportDepth;
     m_context->RSSetViewports(1, &vp);
-
-    Bind2DPipeline();
 }
 
 bool Renderer::CreatePostProcessResources() {
