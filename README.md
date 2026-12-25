@@ -1,0 +1,29 @@
+# lightfeather-renderer
+> **Версия 1.2.0** · [CHANGELOG](CHANGELOG.md) · [Лицензия MIT](LICENSE) · [Релизы](https://github.com/LightFeatherGame/lightfeather-renderer/releases)
+
+[![Build](https://github.com/LightFeatherGame/lightfeather-renderer/actions/workflows/build.yml/badge.svg)](https://github.com/LightFeatherGame/lightfeather-renderer/actions/workflows/build.yml)
+DirectX 11 renderer library for LightFeather Engine: device/swapchain, embedded HLSL shaders, batched 2D rectangles/textures, indexed 3D meshes and post-processing.
+
+## 3D meshes
+- `Vertex3D` (position, normal, RGBA), `Render3DParams` (view/projection, camera, sun light, ambient, distance fog), `CreateMesh`, `Begin3D`, `DrawMesh`, `End3D`.
+- Depth buffer `D24_UNORM_S8_UINT`, two-sided lighting (back faces flip normals), alpha blending. `End3D()` restores the 2D pipeline.
+
+## Post-processing
+- Enabled by default for the 3D pass: scene renders to an offscreen `R16G16B16A16_FLOAT` target (falls back to `R8G8B8A8_UNORM`), then `End3D()` resolves it to the back buffer before 2D UI is drawn.
+- Chain: soft-knee bright pass → half-res separable Gaussian bloom (1–2 passes) → FXAA + bloom composite → exposure + ACES filmic tonemap → saturation/contrast → vignette → film grain → chromatic aberration.
+- `SetPostProcessPreset(Off | Low | Medium | High | Cinematic)` or fine-grained `SetPostProcess(PostProcessParams)`; `PostProcess()` / `GetPostProcessPreset()` read the current state.
+- Resizing recreates all offscreen targets; post-processing degrades gracefully to direct-to-back-buffer rendering if the device cannot create the targets.
+
+## Textures and text
+- `CreateTexture(rgba, w, h)` / `UpdateTexture(id, rgba, x, y, w, h)` / `DrawTexturedRect(..., uv, tint, id)` / `DrawTexturedRects(rectsUV, count, tint, id)` (batch of 8 floats per quad).
+- `PushClipRect(x, y, w, h)` / `PopClipRect()` — scissor clipping (intersected with the parent rect, applied per draw after a batch flush).
+- One shader samples a texture and multiplies by vertex color; solid rectangles use a 1x1 white texture, so text and shapes share the same batched pipeline (batching flushes when the texture changes).
+
+## Low-latency presentation
+- Flip-model swap chain (`DXGI_SWAP_EFFECT_FLIP_DISCARD`) with `DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT`; falls back to the classic discard model if unavailable.
+- `SetMaximumFrameLatency(n)` (1 = lowest), `WaitForFrameLatency()` (blocks until the GPU/queue can accept a new frame), `SetVSync(bool)`.
+- These are the DXGI mechanisms NVIDIA Reflex / AMD Anti-Lag integrate with, so the engine can pace frames before sampling input.
+
+## Constants
+- The default limits (`kDefaultMaxFrameLatency`, `kDefaultMaxVertices`) live in `include/lightfeather_renderer.h`; the remaining DX11 constants (feature levels, swap chain buffer count, HLSL entry points/targets, vertex layout offsets, batch stride, wait timeout, frame latency bounds, post-processing buffer layout) are named in the anonymous namespace of `src/lightfeather_renderer.cpp`.
+- HLSL shader sources (`kShaderSource`, `kShader3DSource`, `kPostShaderSource`) are kept verbatim; input layout offsets are derived from `Vertex` / `Vertex3D` via `offsetof` so they stay in sync.
