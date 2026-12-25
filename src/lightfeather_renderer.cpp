@@ -434,9 +434,8 @@ bool Renderer::Initialize(HWND hwnd, int width, int height) {
     if (!CreateDeviceAndSwapChain(hwnd)) return false;
     if (!CreateRenderTarget()) return false;
     if (!CreateShadersAndLayout()) return false;
-    // 3D/post-process resources are created lazily on first 3D use so 2D-only
-    // games do not depend on 3D shader compilation/resources.
-    Create3DResources();
+    // 3D/post-process resources are created lazily on first 3D use (Begin3D)
+    // so 2D-only games do not depend on 3D shader compilation/resources.
     if (!CreateVertexBuffer()) return false;
     return true;
 }
