@@ -106,7 +106,7 @@ public:
     void EndFrame();
     void DrawRect(float x, float y, float w, float h, const Color& color); // x,y top-left in pixels
     void DrawRectCentered(float cx, float cy, float w, float h, const Color& color);
-    void OnResize(int width, int height);
+    bool OnResize(int width, int height);
 
     // --- 3D pipeline (depth-tested, lit, fogged indexed meshes) ---
     using MeshId = uint32_t;

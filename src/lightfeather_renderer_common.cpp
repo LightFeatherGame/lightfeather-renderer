@@ -197,20 +197,28 @@ void Renderer::ReleaseDepthStencil() {
     m_depthTexture.Reset();
 }
 
-void Renderer::OnResize(int width, int height) {
-    if (!m_swapChain || width <= 0 || height <= 0) return;
-    if (width == m_width && height == m_height) return;
-    m_width = width;
-    m_height = height;
+bool Renderer::OnResize(int width, int height) {
+    if (!m_swapChain || width <= 0 || height <= 0) return false;
+    if (width == m_width && height == m_height && m_rtv) return true;
     m_in3D = false;
     m_postActive = false;
     m_context->OMSetRenderTargets(0, nullptr, nullptr);
     ReleasePostProcessTargets();
     ReleaseRenderTarget();
     ReleaseDepthStencil();
-    m_swapChain->ResizeBuffers(0, m_width, m_height, DXGI_FORMAT_UNKNOWN, m_swapChainFlags);
-    CreateRenderTarget();
+    HRESULT hr = m_swapChain->ResizeBuffers(0, static_cast<UINT>(width), static_cast<UINT>(height),
+                                            DXGI_FORMAT_UNKNOWN, m_swapChainFlags);
+    if (FAILED(hr)) {
+        CreateRenderTarget();
+        if (m_postVS) CreatePostProcessTargets();
+        return false;
+    }
+
+    m_width = width;
+    m_height = height;
+    if (!CreateRenderTarget()) return false;
     if (m_postVS) CreatePostProcessTargets();
+    return true;
 }
 
 void Renderer::BeginFrame(const Color& clear) {
