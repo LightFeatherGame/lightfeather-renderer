@@ -88,6 +88,29 @@ PSInput VSMain(VSInput input) {
     o.shadowPos = mul(uLightViewProj, wp);
     return o;
 }
+struct VSInstInput {
+    float3 pos : POSITION;
+    float3 nrm : NORMAL;
+    float4 col : COLOR0;
+    float4 w0 : INSTANCE_WORLD0;
+    float4 w1 : INSTANCE_WORLD1;
+    float4 w2 : INSTANCE_WORLD2;
+    float4 w3 : INSTANCE_WORLD3;
+    float4 tint : INSTANCE_TINT;
+};
+PSInput VSMainInstanced(VSInstInput input) {
+    PSInput o;
+    // Instance columns are stored like lightfeather::Mat4 (column-major).
+    float4 wp = input.w0 * input.pos.x + input.w1 * input.pos.y +
+                input.w2 * input.pos.z + input.w3;
+    o.worldPos = wp.xyz;
+    o.pos = mul(uViewProj, wp);
+    o.nrm = input.w0.xyz * input.nrm.x + input.w1.xyz * input.nrm.y +
+            input.w2.xyz * input.nrm.z;
+    o.col = float4(input.col.rgb * input.tint.rgb, input.col.a * input.tint.a);
+    o.shadowPos = mul(uLightViewProj, wp);
+    return o;
+}
 float SampleShadow(float4 shadowPos, float ndl) {
     if (uShadowParams.x < 0.5) return 1.0;
     float3 p = shadowPos.xyz / max(shadowPos.w, 0.0001);
@@ -144,6 +167,18 @@ struct VSInput {
 };
 float4 VSMain(VSInput input) : SV_POSITION {
     float4 wp = mul(uWorld, float4(input.pos, 1.0));
+    return mul(uLightViewProj, wp);
+}
+struct VSInstInput {
+    float3 pos : POSITION;
+    float4 w0 : INSTANCE_WORLD0;
+    float4 w1 : INSTANCE_WORLD1;
+    float4 w2 : INSTANCE_WORLD2;
+    float4 w3 : INSTANCE_WORLD3;
+};
+float4 VSMainInstanced(VSInstInput input) : SV_POSITION {
+    float4 wp = input.w0 * input.pos.x + input.w1 * input.pos.y +
+                input.w2 * input.pos.z + input.w3;
     return mul(uLightViewProj, wp);
 }
 )HLSL";
@@ -261,7 +296,12 @@ constexpr const char* kShaderSourceName = "shaders";
 constexpr const char* kShader3DSourceName = "shaders3d";
 constexpr const char* kShadowShaderSourceName = "shaders_shadow";
 constexpr const char* kVertexShaderEntry = "VSMain";
+constexpr const char* kVertexShaderInstancedEntry = "VSMainInstanced";
 constexpr const char* kVertexShaderTarget = "vs_5_0";
+constexpr const char* kInstancedWorldSemantic = "INSTANCE_WORLD";
+constexpr const char* kInstancedTintSemantic = "INSTANCE_TINT";
+constexpr UINT kInstanceSlot = 1;
+constexpr UINT kInstanceDataStepRate = 1;
 constexpr const char* kPixelShaderEntry = "PSMain";
 constexpr const char* kPixelShaderTarget = "ps_5_0";
 
@@ -340,6 +380,19 @@ struct ShadowConstants {
     float data[16 + 16];
 };
 
+// Per-instance data stream for DrawMeshInstanced: column-major world matrix
+// (matches Mat4 memory layout) followed by an RGBA tint.
+struct MeshInstanceData {
+    float world[16];
+    float tint[4];
+};
+constexpr UINT kInstanceDataStride = sizeof(MeshInstanceData);
+constexpr UINT kInstanceWorld0Offset = offsetof(MeshInstanceData, world);
+constexpr UINT kInstanceWorld1Offset = kInstanceWorld0Offset + sizeof(float) * 4;
+constexpr UINT kInstanceWorld2Offset = kInstanceWorld0Offset + sizeof(float) * 8;
+constexpr UINT kInstanceWorld3Offset = kInstanceWorld0Offset + sizeof(float) * 12;
+constexpr UINT kInstanceTintOffset = offsetof(MeshInstanceData, tint);
+
 // Per-mesh stride / index format for the 3D pipeline.
 constexpr UINT kVertex3DStride = sizeof(Vertex3D);
 constexpr DXGI_FORMAT kIndexFormat = DXGI_FORMAT_R32_UINT;
@@ -407,11 +460,16 @@ void Renderer::Shutdown() {
     m_rasterState.Reset();
     m_sceneConstants.Reset();
     m_layout3D.Reset();
+    m_layout3DInstanced.Reset();
     m_vs3D.Reset();
+    m_vs3DInstanced.Reset();
+    m_instanceBuffer.Reset();
     m_ps3D.Reset();
     m_depthState3D.Reset();
     m_rasterState3D.Reset();
     m_shadowVS.Reset();
+    m_shadowVSInstanced.Reset();
+    m_layoutShadowInstanced.Reset();
     m_shadowPS.Reset();
     m_shadowConstants.Reset();
     m_shadowSampler.Reset();
@@ -635,10 +693,13 @@ bool Renderer::Create3DResources() {
 #ifdef _DEBUG
     compileFlags |= D3DCOMPILE_DEBUG;
 #endif
-    ComPtr<ID3DBlob> vsBlob, psBlob, shadowVsBlob, errBlob;
+    ComPtr<ID3DBlob> vsBlob, psBlob, vsInstBlob, shadowVsBlob, shadowVsInstBlob, errBlob;
 
     HRESULT hr = D3DCompile(kShader3DSource, strlen(kShader3DSource), kShader3DSourceName, nullptr, nullptr,
         kVertexShaderEntry, kVertexShaderTarget, compileFlags, 0, &vsBlob, &errBlob);
+    if (FAILED(hr)) return false;
+    hr = D3DCompile(kShader3DSource, strlen(kShader3DSource), kShader3DSourceName, nullptr, nullptr,
+        kVertexShaderInstancedEntry, kVertexShaderTarget, compileFlags, 0, &vsInstBlob, &errBlob);
     if (FAILED(hr)) return false;
     hr = D3DCompile(kShader3DSource, strlen(kShader3DSource), kShader3DSourceName, nullptr, nullptr,
         kPixelShaderEntry, kPixelShaderTarget, compileFlags, 0, &psBlob, &errBlob);
@@ -646,12 +707,19 @@ bool Renderer::Create3DResources() {
     hr = D3DCompile(kShadowShaderSource, strlen(kShadowShaderSource), kShadowShaderSourceName, nullptr, nullptr,
         kVertexShaderEntry, kVertexShaderTarget, compileFlags, 0, &shadowVsBlob, &errBlob);
     if (FAILED(hr)) return false;
+    hr = D3DCompile(kShadowShaderSource, strlen(kShadowShaderSource), kShadowShaderSourceName, nullptr, nullptr,
+        kVertexShaderInstancedEntry, kVertexShaderTarget, compileFlags, 0, &shadowVsInstBlob, &errBlob);
+    if (FAILED(hr)) return false;
 
     hr = m_device->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &m_vs3D);
+    if (FAILED(hr)) return false;
+    hr = m_device->CreateVertexShader(vsInstBlob->GetBufferPointer(), vsInstBlob->GetBufferSize(), nullptr, &m_vs3DInstanced);
     if (FAILED(hr)) return false;
     hr = m_device->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(), nullptr, &m_ps3D);
     if (FAILED(hr)) return false;
     hr = m_device->CreateVertexShader(shadowVsBlob->GetBufferPointer(), shadowVsBlob->GetBufferSize(), nullptr, &m_shadowVS);
+    if (FAILED(hr)) return false;
+    hr = m_device->CreateVertexShader(shadowVsInstBlob->GetBufferPointer(), shadowVsInstBlob->GetBufferSize(), nullptr, &m_shadowVSInstanced);
     if (FAILED(hr)) return false;
 
     D3D11_INPUT_ELEMENT_DESC layout[] = {
@@ -661,6 +729,42 @@ bool Renderer::Create3DResources() {
     };
     hr = m_device->CreateInputLayout(layout, ARRAYSIZE(layout),
         vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), &m_layout3D);
+    if (FAILED(hr)) return false;
+
+    // Instanced layout: mesh vertex attributes from slot 0, per-instance
+    // world matrix columns + tint from slot 1.
+    D3D11_INPUT_ELEMENT_DESC instLayout[] = {
+        { "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT,    kFirstResourceSlot, kPosition3DOffset, D3D11_INPUT_PER_VERTEX_DATA, 0 },
+        { "NORMAL",   0, DXGI_FORMAT_R32G32B32_FLOAT,    kFirstResourceSlot, kNormal3DOffset,   D3D11_INPUT_PER_VERTEX_DATA, 0 },
+        { "COLOR",    0, DXGI_FORMAT_R32G32B32A32_FLOAT, kFirstResourceSlot, kColor3DOffset,    D3D11_INPUT_PER_VERTEX_DATA, 0 },
+        { kInstancedWorldSemantic, 0, DXGI_FORMAT_R32G32B32A32_FLOAT, kInstanceSlot, kInstanceWorld0Offset, D3D11_INPUT_PER_INSTANCE_DATA, kInstanceDataStepRate },
+        { kInstancedWorldSemantic, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, kInstanceSlot, kInstanceWorld1Offset, D3D11_INPUT_PER_INSTANCE_DATA, kInstanceDataStepRate },
+        { kInstancedWorldSemantic, 2, DXGI_FORMAT_R32G32B32A32_FLOAT, kInstanceSlot, kInstanceWorld2Offset, D3D11_INPUT_PER_INSTANCE_DATA, kInstanceDataStepRate },
+        { kInstancedWorldSemantic, 3, DXGI_FORMAT_R32G32B32A32_FLOAT, kInstanceSlot, kInstanceWorld3Offset, D3D11_INPUT_PER_INSTANCE_DATA, kInstanceDataStepRate },
+        { kInstancedTintSemantic, 0, DXGI_FORMAT_R32G32B32A32_FLOAT, kInstanceSlot, kInstanceTintOffset, D3D11_INPUT_PER_INSTANCE_DATA, kInstanceDataStepRate },
+    };
+    hr = m_device->CreateInputLayout(instLayout, ARRAYSIZE(instLayout),
+        vsInstBlob->GetBufferPointer(), vsInstBlob->GetBufferSize(), &m_layout3DInstanced);
+    if (FAILED(hr)) return false;
+
+    // Shadow instanced layout only carries position + per-instance world columns.
+    D3D11_INPUT_ELEMENT_DESC shadowInstLayout[] = {
+        { "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, kFirstResourceSlot, kPosition3DOffset, D3D11_INPUT_PER_VERTEX_DATA, 0 },
+        { kInstancedWorldSemantic, 0, DXGI_FORMAT_R32G32B32A32_FLOAT, kInstanceSlot, kInstanceWorld0Offset, D3D11_INPUT_PER_INSTANCE_DATA, kInstanceDataStepRate },
+        { kInstancedWorldSemantic, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, kInstanceSlot, kInstanceWorld1Offset, D3D11_INPUT_PER_INSTANCE_DATA, kInstanceDataStepRate },
+        { kInstancedWorldSemantic, 2, DXGI_FORMAT_R32G32B32A32_FLOAT, kInstanceSlot, kInstanceWorld2Offset, D3D11_INPUT_PER_INSTANCE_DATA, kInstanceDataStepRate },
+        { kInstancedWorldSemantic, 3, DXGI_FORMAT_R32G32B32A32_FLOAT, kInstanceSlot, kInstanceWorld3Offset, D3D11_INPUT_PER_INSTANCE_DATA, kInstanceDataStepRate },
+    };
+    hr = m_device->CreateInputLayout(shadowInstLayout, ARRAYSIZE(shadowInstLayout),
+        shadowVsInstBlob->GetBufferPointer(), shadowVsInstBlob->GetBufferSize(), &m_layoutShadowInstanced);
+    if (FAILED(hr)) return false;
+
+    D3D11_BUFFER_DESC instDesc = {};
+    instDesc.ByteWidth = static_cast<UINT>(sizeof(MeshInstanceData) * kMaxInstancesPerBatch);
+    instDesc.Usage = D3D11_USAGE_DYNAMIC;
+    instDesc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+    instDesc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    hr = m_device->CreateBuffer(&instDesc, nullptr, &m_instanceBuffer);
     if (FAILED(hr)) return false;
 
     D3D11_BUFFER_DESC cb = {};
@@ -1255,6 +1359,82 @@ void Renderer::DrawMesh(MeshId mesh, const Mat4& world, const Color& tint, const
     m_context->DrawIndexed(m.indexCount, 0, 0);
     m_stats.drawCalls++;
     m_stats.triangles += m.indexCount / 3;
+}
+
+void Renderer::DrawMeshInstanced(MeshId mesh, const Mat4* worlds, const Color* tints, int count,
+                                 const MaterialParams& material) {
+    if (!m_in3D || mesh == InvalidMesh || mesh > m_meshes.size() || !worlds || !tints || count <= 0) return;
+    const Mesh& m = m_meshes[mesh - 1];
+    const bool instancingReady = m_instanceBuffer && m_vs3DInstanced && m_layout3DInstanced &&
+                                 m_shadowVSInstanced && m_layoutShadowInstanced;
+    if (!instancingReady) {
+        for (int i = 0; i < count; ++i) DrawMesh(mesh, worlds[i], tints[i], material);
+        return;
+    }
+
+    if (m_shadowPassActive) {
+        D3D11_MAPPED_SUBRESOURCE mapped = {};
+        if (SUCCEEDED(m_context->Map(m_shadowConstants.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+            ShadowConstants sc = {};
+            std::memcpy(sc.data, m_viewProj3D.m, sizeof(float) * 16);
+            // World matrix is unused by the instanced shadow shader; keep identity.
+            sc.data[16 + 0] = 1.0f; sc.data[16 + 5] = 1.0f;
+            sc.data[16 + 10] = 1.0f; sc.data[16 + 15] = 1.0f;
+            std::memcpy(mapped.pData, &sc, sizeof(sc));
+            m_context->Unmap(m_shadowConstants.Get(), 0);
+        }
+        ID3D11Buffer* cb = m_shadowConstants.Get();
+        m_context->VSSetConstantBuffers(kFirstResourceSlot, 1, &cb);
+        m_context->IASetInputLayout(m_layoutShadowInstanced.Get());
+        m_context->VSSetShader(m_shadowVSInstanced.Get(), nullptr, 0);
+    } else {
+        // Shader reads transforms from the instance stream; constants still
+        // carry camera/lighting/shadow state and uniform white tint.
+        ApplySceneConstants(Mat4{}, Color{ 1.0f, 1.0f, 1.0f, 1.0f }, material);
+        m_context->IASetInputLayout(m_layout3DInstanced.Get());
+        m_context->VSSetShader(m_vs3DInstanced.Get(), nullptr, 0);
+    }
+
+    const UINT stride0 = kVertex3DStride;
+    const UINT offset0 = 0;
+    const UINT stride1 = kInstanceDataStride;
+    const UINT offset1 = 0;
+    ID3D11Buffer* meshVb = m.vertexBuffer.Get();
+    ID3D11Buffer* instVb = m_instanceBuffer.Get();
+    ID3D11Buffer* ib = m.indexBuffer.Get();
+
+    for (int start = 0; start < count; start += kMaxInstancesPerBatch) {
+        const int batch = (std::min)(kMaxInstancesPerBatch, count - start);
+        D3D11_MAPPED_SUBRESOURCE mapped = {};
+        if (FAILED(m_context->Map(m_instanceBuffer.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+            break;
+        }
+        MeshInstanceData* dst = static_cast<MeshInstanceData*>(mapped.pData);
+        for (int i = 0; i < batch; ++i) {
+            const Mat4& w = worlds[start + i];
+            const Color& c = tints[start + i];
+            std::memcpy(dst[i].world, w.m, sizeof(dst[i].world));
+            dst[i].tint[0] = c.r;
+            dst[i].tint[1] = c.g;
+            dst[i].tint[2] = c.b;
+            dst[i].tint[3] = c.a;
+        }
+        m_context->Unmap(m_instanceBuffer.Get(), 0);
+        ID3D11Buffer* vbs[2] = { meshVb, instVb };
+        UINT strides[2] = { stride0, stride1 };
+        UINT offsets[2] = { offset0, offset1 };
+        m_context->IASetVertexBuffers(kFirstResourceSlot, 2, vbs, strides, offsets);
+        m_context->IASetIndexBuffer(ib, kIndexFormat, 0);
+        m_context->DrawIndexedInstanced(m.indexCount, static_cast<UINT>(batch), 0, 0, 0);
+        m_stats.drawCalls++;
+        if (m_shadowPassActive) m_stats.shadowDraws++;
+        else m_stats.meshDraws++;
+        m_stats.triangles += (m.indexCount / 3) * static_cast<uint32_t>(batch);
+    }
+
+    // Restore the non-instanced pipeline state expected by DrawMesh.
+    m_context->IASetInputLayout(m_layout3D.Get());
+    m_context->VSSetShader(m_shadowPassActive ? m_shadowVS.Get() : m_vs3D.Get(), nullptr, 0);
 }
 
 void Renderer::Bind2DPipeline() {

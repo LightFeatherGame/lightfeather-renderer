@@ -4,6 +4,11 @@ All notable changes to this project are documented in this file.
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.0] - 2026-12-25
+
+### Added
+- `DrawMeshInstanced`: draws many instances of one mesh with a single `DrawIndexedInstanced` call, with per-instance world matrix and tint. Supports both the main 3D pass and the shadow pass; batches larger than `kMaxInstancesPerBatch` are split automatically, and the call falls back to individual `DrawMesh` draws if instancing resources are unavailable.
+
 ## [1.4.0] - 2026-12-25
 
 ### Added

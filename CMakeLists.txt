@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(lightfeather_renderer VERSION 1.4.0 LANGUAGES CXX)
+project(lightfeather_renderer VERSION 1.5.0 LANGUAGES CXX)
 
 add_library(lightfeather_renderer STATIC src/lightfeather_renderer.cpp)
 target_include_directories(lightfeather_renderer PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)

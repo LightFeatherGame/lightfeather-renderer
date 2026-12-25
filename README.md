@@ -1,5 +1,5 @@
 # lightfeather-renderer
-> **Версия 1.2.0** · [CHANGELOG](CHANGELOG.md) · [Лицензия MIT](LICENSE) · [Релизы](https://github.com/LightFeatherGame/lightfeather-renderer/releases)
+> **Версия 1.5.0** · [CHANGELOG](CHANGELOG.md) · [Лицензия MIT](LICENSE) · [Релизы](https://github.com/LightFeatherGame/lightfeather-renderer/releases)
 
 [![Build](https://github.com/LightFeatherGame/lightfeather-renderer/actions/workflows/build.yml/badge.svg)](https://github.com/LightFeatherGame/lightfeather-renderer/actions/workflows/build.yml)
 DirectX 11 renderer library for LightFeather Engine: device/swapchain, embedded HLSL shaders, batched 2D rectangles/textures, indexed 3D meshes and post-processing.
@@ -8,7 +8,8 @@ DirectX 11 renderer library for LightFeather Engine: device/swapchain, embedded 
 - Per-draw materials: MaterialParams (specular, shininess, emissive) with Blinn-Phong specular/fresnel in the 3D shader.
 - Frame stats: Renderer::Stats() returns draw calls, triangles, mesh draws and shadow draws.
 - Directional shadow mapping: BeginShadowPass(lightViewProj, resolution) / EndShadowPass() builds a depth map, then Render3DParams (shadowsEnabled, lightViewProj, shadowBias, shadowNormalBias, shadowStrength, shadowMapSize) enables PCF 3x3 shadows in the main pass.
-- `Vertex3D` (position, normal, RGBA), `Render3DParams` (view/projection, camera, sun light, ambient, distance fog), `CreateMesh`, `Begin3D`, `DrawMesh`, `End3D`.
+- `Vertex3D` (position, normal, RGBA), `Render3DParams` (view/projection, camera, sun light, ambient, distance fog), `CreateMesh`, `Begin3D`, `DrawMesh`, `DrawMeshInstanced`, `End3D`.
+- Instanced draws: `DrawMeshInstanced(mesh, worlds, tints, count, material)` renders many copies of a mesh in one draw call (main + shadow pass).
 - Depth buffer `D24_UNORM_S8_UINT`, two-sided lighting (back faces flip normals), alpha blending. `End3D()` restores the 2D pipeline.
 
 ## Post-processing

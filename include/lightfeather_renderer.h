@@ -11,7 +11,7 @@ using Microsoft::WRL::ComPtr;
 
 namespace lightfeather {
 
-inline constexpr const char* kRendererVersion = "1.4.0";
+inline constexpr const char* kRendererVersion = "1.5.0";
 
 struct Color {
     float r, g, b, a;
@@ -128,6 +128,11 @@ public:
                   const Color& tint = Color{ 1.0f, 1.0f, 1.0f, 1.0f });
     void DrawMesh(MeshId mesh, const Mat4& world, const Color& tint,
                   const MaterialParams& material);
+    // Instanced draw: one GPU draw call for many instances of the same mesh.
+    // Each instance has its own world transform and tint; works in both the
+    // shadow pass and the main 3D pass. Large batches are split automatically.
+    void DrawMeshInstanced(MeshId mesh, const Mat4* worlds, const Color* tints, int count,
+                           const MaterialParams& material = MaterialParams{});
     void End3D();
 
     const RenderStats& Stats() const { return m_stats; }
@@ -179,6 +184,9 @@ private:
     // Defaults for DXGI frame pacing and the dynamic vertex batch (1000 quads).
     static constexpr unsigned kDefaultMaxFrameLatency = 2;
     static constexpr size_t kDefaultMaxVertices = 6000;
+    // Instanced 3D meshes: one dynamic instance buffer holds up to this many
+    // transforms/tints per GPU draw call.
+    static constexpr int kMaxInstancesPerBatch = 512;
 
     bool CreateDeviceAndSwapChain(HWND hwnd);
     bool CreateRenderTarget();
@@ -238,8 +246,11 @@ private:
 
     // 3D pipeline
     ComPtr<ID3D11VertexShader> m_vs3D;
+    ComPtr<ID3D11VertexShader> m_vs3DInstanced;
     ComPtr<ID3D11PixelShader> m_ps3D;
     ComPtr<ID3D11InputLayout> m_layout3D;
+    ComPtr<ID3D11InputLayout> m_layout3DInstanced;
+    ComPtr<ID3D11Buffer> m_instanceBuffer;
     ComPtr<ID3D11Buffer> m_sceneConstants;
     ComPtr<ID3D11DepthStencilState> m_depthState3D;
     ComPtr<ID3D11RasterizerState> m_rasterState3D;
@@ -256,6 +267,8 @@ private:
     ComPtr<ID3D11SamplerState> m_shadowSampler;
     ComPtr<ID3D11RasterizerState> m_shadowRasterState;
     ComPtr<ID3D11VertexShader> m_shadowVS;
+    ComPtr<ID3D11VertexShader> m_shadowVSInstanced;
+    ComPtr<ID3D11InputLayout> m_layoutShadowInstanced;
     ComPtr<ID3D11PixelShader> m_shadowPS; // null for depth-only
     ComPtr<ID3D11Buffer> m_shadowConstants;
     int m_shadowMapSize = 0;
