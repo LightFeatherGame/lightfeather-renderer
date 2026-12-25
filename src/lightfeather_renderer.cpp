@@ -49,10 +49,13 @@ float4 PSMain(PSInput input) : SV_TARGET {
 // hemisphere ambient, distance fog and two-sided lighting.
 // ------------------------------------------------------------
 const char* kShader3DSource = R"HLSL(
+Texture2D g_shadowMap : register(t0);
+SamplerComparisonState g_shadowSampler : register(s1);
 cbuffer Scene : register(b0) {
     column_major float4x4 uViewProj;
     column_major float4x4 uWorld;
     column_major float4x4 uNormalWorld;
+    column_major float4x4 uLightViewProj;
     float4 uLightDir;      // xyz = direction toward the light
     float4 uLightColor;
     float4 uAmbientColor;
@@ -60,6 +63,8 @@ cbuffer Scene : register(b0) {
     float4 uFogParams;     // x = start, y = end, z = amount, w = unused
     float4 uCameraPos;
     float4 uTint;
+    float4 uShadowParams;  // x = enabled, y = bias, z = strength, w = map size
+    float4 uShadowParams2; // x = normal bias
 };
 struct VSInput {
     float3 pos : POSITION;
@@ -71,6 +76,7 @@ struct PSInput {
     float3 nrm : NORMAL;
     float4 col : COLOR0;
     float3 worldPos : TEXCOORD0;
+    float4 shadowPos : TEXCOORD1;
 };
 PSInput VSMain(VSInput input) {
     PSInput o;
@@ -79,7 +85,24 @@ PSInput VSMain(VSInput input) {
     o.pos = mul(uViewProj, wp);
     o.nrm = mul((float3x3)uNormalWorld, input.nrm);
     o.col = input.col;
+    o.shadowPos = mul(uLightViewProj, wp);
     return o;
+}
+float SampleShadow(float4 shadowPos, float ndl) {
+    if (uShadowParams.x < 0.5) return 1.0;
+    float3 p = shadowPos.xyz / max(shadowPos.w, 0.0001);
+    float2 uv = float2(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0 || p.z < 0.0 || p.z > 1.0) return 1.0;
+    float bias = uShadowParams.y + (1.0 - saturate(ndl)) * uShadowParams2.x;
+    float z = p.z - bias;
+    float texel = 1.0 / max(uShadowParams.w, 1.0);
+    float sum = 0.0;
+    [unroll] for (int y = -1; y <= 1; ++y) {
+        [unroll] for (int x = -1; x <= 1; ++x) {
+            sum += g_shadowMap.SampleCmpLevelZero(g_shadowSampler, uv + float2(x, y) * texel, z);
+        }
+    }
+    return sum / 9.0;
 }
 float4 PSMain(PSInput input, bool facing : SV_IsFrontFace) : SV_TARGET {
     float3 n = normalize(input.nrm);
@@ -87,11 +110,30 @@ float4 PSMain(PSInput input, bool facing : SV_IsFrontFace) : SV_TARGET {
     float ndl = saturate(dot(n, normalize(uLightDir.xyz)));
     float sky = saturate(n.y * 0.5 + 0.5);
     float3 ambient = uAmbientColor.rgb * lerp(0.62, 1.0, sky);
-    float3 lit = input.col.rgb * (ambient + uLightColor.rgb * ndl) * uTint.rgb;
+    float shadow = SampleShadow(input.shadowPos, ndl);
+    float sun = ndl * lerp(1.0, shadow, saturate(uShadowParams.z));
+    float3 lit = input.col.rgb * (ambient + uLightColor.rgb * sun) * uTint.rgb;
     float dist = distance(input.worldPos, uCameraPos.xyz);
     float fog = saturate((dist - uFogParams.x) / max(uFogParams.y - uFogParams.x, 0.001));
     lit = lerp(lit, uFogColor.rgb, fog * uFogParams.z);
     return float4(lit, input.col.a * uTint.a);
+}
+)HLSL";
+
+// Depth-only shader for the shadow pass (writes depth, no color output).
+const char* kShadowShaderSource = R"HLSL(
+cbuffer Shadow : register(b0) {
+    column_major float4x4 uLightViewProj;
+    column_major float4x4 uWorld;
+};
+struct VSInput {
+    float3 pos : POSITION;
+    float3 nrm : NORMAL;
+    float4 col : COLOR0;
+};
+float4 VSMain(VSInput input) : SV_POSITION {
+    float4 wp = mul(uWorld, float4(input.pos, 1.0));
+    return mul(uLightViewProj, wp);
 }
 )HLSL";
 
@@ -206,6 +248,7 @@ constexpr const char* kPostCompositeEntry = "PSComposite";
 // HLSL compilation: diagnostic labels, entry points and shader model targets.
 constexpr const char* kShaderSourceName = "shaders";
 constexpr const char* kShader3DSourceName = "shaders3d";
+constexpr const char* kShadowShaderSourceName = "shaders_shadow";
 constexpr const char* kVertexShaderEntry = "VSMain";
 constexpr const char* kVertexShaderTarget = "vs_5_0";
 constexpr const char* kPixelShaderEntry = "PSMain";
@@ -265,18 +308,25 @@ constexpr UINT kVSyncPresentInterval = 1;
 constexpr UINT kNoVSyncPresentInterval = 0;
 
 // Offsets into the 3D constant buffer as float4 slots.
-constexpr int kSceneFloat4Slots = 16 + 16 + 16 + 7 * 4;
-constexpr int kLightDirSlot = 12;      // float4 index
-constexpr int kLightColorSlot = 13;
-constexpr int kAmbientColorSlot = 14;
-constexpr int kFogColorSlot = 15;
-constexpr int kFogParamsSlot = 16;
-constexpr int kCameraPosSlot = 17;
-constexpr int kTintSlot = 18;
+constexpr int kSceneFloat4Slots = 16 + 16 + 16 + 16 + 7 * 4 + 2 * 4;
+constexpr int kLightViewProjSlot = 12; // float4 index, 4 slots
+constexpr int kLightDirSlot = 16;      // float4 index
+constexpr int kLightColorSlot = 17;
+constexpr int kAmbientColorSlot = 18;
+constexpr int kFogColorSlot = 19;
+constexpr int kFogParamsSlot = 20;
+constexpr int kCameraPosSlot = 21;
+constexpr int kTintSlot = 22;
+constexpr int kShadowParamsSlot = 23;
+constexpr int kShadowParams2Slot = 24;
 
 // Mirrors the HLSL cbuffer Scene exactly (column-major matrices).
 struct SceneConstants {
     float data[kSceneFloat4Slots];
+};
+
+struct ShadowConstants {
+    float data[16 + 16];
 };
 
 // Per-mesh stride / index format for the 3D pipeline.
@@ -322,8 +372,11 @@ bool Renderer::Initialize(HWND hwnd, int width, int height) {
 void Renderer::Shutdown() {
     m_in3D = false;
     m_postActive = false;
+    m_shadowPassActive = false;
+    m_shadowReady = false;
     if (m_context) m_context->ClearState();
     ReleasePostProcessResources();
+    ReleaseShadowResources();
     ReleaseDepthStencil();
     ReleaseRenderTarget();
     m_vertexBuffer.Reset();
@@ -339,6 +392,11 @@ void Renderer::Shutdown() {
     m_ps3D.Reset();
     m_depthState3D.Reset();
     m_rasterState3D.Reset();
+    m_shadowVS.Reset();
+    m_shadowPS.Reset();
+    m_shadowConstants.Reset();
+    m_shadowSampler.Reset();
+    m_shadowRasterState.Reset();
     m_postVS.Reset();
     m_postPSBright.Reset();
     m_postPSBlur.Reset();
@@ -558,7 +616,7 @@ bool Renderer::Create3DResources() {
 #ifdef _DEBUG
     compileFlags |= D3DCOMPILE_DEBUG;
 #endif
-    ComPtr<ID3DBlob> vsBlob, psBlob, errBlob;
+    ComPtr<ID3DBlob> vsBlob, psBlob, shadowVsBlob, errBlob;
 
     HRESULT hr = D3DCompile(kShader3DSource, strlen(kShader3DSource), kShader3DSourceName, nullptr, nullptr,
         kVertexShaderEntry, kVertexShaderTarget, compileFlags, 0, &vsBlob, &errBlob);
@@ -566,10 +624,15 @@ bool Renderer::Create3DResources() {
     hr = D3DCompile(kShader3DSource, strlen(kShader3DSource), kShader3DSourceName, nullptr, nullptr,
         kPixelShaderEntry, kPixelShaderTarget, compileFlags, 0, &psBlob, &errBlob);
     if (FAILED(hr)) return false;
+    hr = D3DCompile(kShadowShaderSource, strlen(kShadowShaderSource), kShadowShaderSourceName, nullptr, nullptr,
+        kVertexShaderEntry, kVertexShaderTarget, compileFlags, 0, &shadowVsBlob, &errBlob);
+    if (FAILED(hr)) return false;
 
     hr = m_device->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &m_vs3D);
     if (FAILED(hr)) return false;
     hr = m_device->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(), nullptr, &m_ps3D);
+    if (FAILED(hr)) return false;
+    hr = m_device->CreateVertexShader(shadowVsBlob->GetBufferPointer(), shadowVsBlob->GetBufferSize(), nullptr, &m_shadowVS);
     if (FAILED(hr)) return false;
 
     D3D11_INPUT_ELEMENT_DESC layout[] = {
@@ -589,6 +652,10 @@ bool Renderer::Create3DResources() {
     hr = m_device->CreateBuffer(&cb, nullptr, &m_sceneConstants);
     if (FAILED(hr)) return false;
 
+    cb.ByteWidth = sizeof(ShadowConstants);
+    hr = m_device->CreateBuffer(&cb, nullptr, &m_shadowConstants);
+    if (FAILED(hr)) return false;
+
     D3D11_DEPTH_STENCIL_DESC ds = {};
     ds.DepthEnable = TRUE;
     ds.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
@@ -604,6 +671,22 @@ bool Renderer::Create3DResources() {
     rd.DepthClipEnable = TRUE;
     rd.ScissorEnable = FALSE;
     hr = m_device->CreateRasterizerState(&rd, &m_rasterState3D);
+    if (FAILED(hr)) return false;
+
+    // Shadow rasterizer: depth bias to reduce acne on low-poly geometry.
+    rd.DepthBias = 1500;
+    rd.DepthBiasClamp = 0.0f;
+    rd.SlopeScaledDepthBias = 2.0f;
+    hr = m_device->CreateRasterizerState(&rd, &m_shadowRasterState);
+    if (FAILED(hr)) return false;
+
+    D3D11_SAMPLER_DESC ss = {};
+    ss.Filter = D3D11_FILTER_COMPARISON_MIN_MAG_LINEAR_MIP_POINT;
+    ss.AddressU = ss.AddressV = ss.AddressW = D3D11_TEXTURE_ADDRESS_BORDER;
+    ss.BorderColor[0] = 1.0f; ss.BorderColor[1] = 1.0f; ss.BorderColor[2] = 1.0f; ss.BorderColor[3] = 1.0f;
+    ss.ComparisonFunc = D3D11_COMPARISON_LESS_EQUAL;
+    ss.MaxLOD = D3D11_FLOAT32_MAX;
+    hr = m_device->CreateSamplerState(&ss, &m_shadowSampler);
     if (FAILED(hr)) return false;
 
     return true;
@@ -668,6 +751,124 @@ bool Renderer::CreateOffscreenTarget(int width, int height, DXGI_FORMAT format,
     if (FAILED(m_device->CreateRenderTargetView(texture.Get(), nullptr, &rtv))) return false;
     if (FAILED(m_device->CreateShaderResourceView(texture.Get(), nullptr, &srv))) return false;
     return true;
+}
+
+bool Renderer::CreateShadowResources(int resolution) {
+    if (!m_device) return false;
+    resolution = std::clamp(resolution, 256, 8192);
+    if (m_shadowSrv && m_shadowMapSize == resolution) return true;
+    ReleaseShadowResources();
+    m_shadowMapSize = resolution;
+
+    D3D11_TEXTURE2D_DESC desc = {};
+    desc.Width = static_cast<UINT>(resolution);
+    desc.Height = static_cast<UINT>(resolution);
+    desc.MipLevels = 1;
+    desc.ArraySize = 1;
+    desc.Format = DXGI_FORMAT_R32_TYPELESS;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    desc.BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
+    if (FAILED(m_device->CreateTexture2D(&desc, nullptr, &m_shadowTexture))) {
+        ReleaseShadowResources();
+        return false;
+    }
+
+    D3D11_DEPTH_STENCIL_VIEW_DESC dsv = {};
+    dsv.Format = DXGI_FORMAT_D32_FLOAT;
+    dsv.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2D;
+    if (FAILED(m_device->CreateDepthStencilView(m_shadowTexture.Get(), &dsv, &m_shadowDsv))) {
+        ReleaseShadowResources();
+        return false;
+    }
+
+    D3D11_SHADER_RESOURCE_VIEW_DESC srv = {};
+    srv.Format = DXGI_FORMAT_R32_FLOAT;
+    srv.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+    srv.Texture2D.MipLevels = 1;
+    if (FAILED(m_device->CreateShaderResourceView(m_shadowTexture.Get(), &srv, &m_shadowSrv))) {
+        ReleaseShadowResources();
+        return false;
+    }
+    return true;
+}
+
+void Renderer::ReleaseShadowResources() {
+    m_shadowSrv.Reset();
+    m_shadowDsv.Reset();
+    m_shadowTexture.Reset();
+    m_shadowMapSize = 0;
+    m_shadowReady = false;
+}
+
+bool Renderer::BeginShadowPass(const Mat4& lightViewProj, int resolution) {
+    if (!m_device || !m_context || !m_shadowVS || !m_sceneConstants) return false;
+    if (!CreateShadowResources(resolution)) return false;
+    Flush();
+
+    m_shadowPassActive = true;
+    m_in3D = true; // reuse DrawMesh path
+    m_shadowReady = false;
+    m_viewProj3D = lightViewProj; // used only for consistency; shadow shader uses its own cb
+    m_scene3D = Render3DParams{};
+
+    // Upload shadow constants (light VP + identity world; world updated per draw).
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    if (SUCCEEDED(m_context->Map(m_shadowConstants.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+        ShadowConstants sc = {};
+        std::memcpy(sc.data, lightViewProj.m, sizeof(float) * 16);
+        const Mat4 identity;
+        std::memcpy(sc.data + 16, identity.m, sizeof(float) * 16);
+        std::memcpy(mapped.pData, &sc, sizeof(sc));
+        m_context->Unmap(m_shadowConstants.Get(), 0);
+    }
+
+    ID3D11RenderTargetView* nullRtv = nullptr;
+    m_context->OMSetRenderTargets(1, &nullRtv, m_shadowDsv.Get());
+    m_context->OMSetDepthStencilState(m_depthState3D.Get(), 0);
+    m_context->OMSetBlendState(nullptr, kOpaqueBlendFactor, kAllSamplesMask);
+    m_context->RSSetState(m_shadowRasterState.Get());
+    m_context->ClearDepthStencilView(m_shadowDsv.Get(), D3D11_CLEAR_DEPTH, kDepthClearValue, 0);
+
+    D3D11_VIEWPORT vp = {};
+    vp.TopLeftX = 0.0f;
+    vp.TopLeftY = 0.0f;
+    vp.Width = static_cast<float>(m_shadowMapSize);
+    vp.Height = static_cast<float>(m_shadowMapSize);
+    vp.MinDepth = kMinViewportDepth;
+    vp.MaxDepth = kMaxViewportDepth;
+    m_context->RSSetViewports(1, &vp);
+
+    m_context->IASetInputLayout(m_layout3D.Get());
+    m_context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    m_context->VSSetShader(m_shadowVS.Get(), nullptr, 0);
+    m_context->PSSetShader(nullptr, nullptr, 0);
+    ID3D11Buffer* cb = m_shadowConstants.Get();
+    m_context->VSSetConstantBuffers(kFirstResourceSlot, 1, &cb);
+    return true;
+}
+
+void Renderer::EndShadowPass() {
+    if (!m_shadowPassActive) return;
+    m_shadowPassActive = false;
+    m_in3D = false;
+    m_shadowReady = (m_shadowSrv != nullptr);
+
+    // Unbind DSV so the shadow map can be sampled as SRV.
+    ID3D11RenderTargetView* nullRtv = nullptr;
+    m_context->OMSetRenderTargets(1, &nullRtv, nullptr);
+
+    // Restore viewport for normal rendering.
+    D3D11_VIEWPORT vp = {};
+    vp.TopLeftX = 0.0f;
+    vp.TopLeftY = 0.0f;
+    vp.Width = static_cast<float>(m_width);
+    vp.Height = static_cast<float>(m_height);
+    vp.MinDepth = kMinViewportDepth;
+    vp.MaxDepth = kMaxViewportDepth;
+    m_context->RSSetViewports(1, &vp);
+
+    Bind2DPipeline();
 }
 
 bool Renderer::CreatePostProcessResources() {
@@ -950,6 +1151,13 @@ void Renderer::Begin3D(const Render3DParams& params) {
     m_context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     m_context->VSSetShader(m_vs3D.Get(), nullptr, 0);
     m_context->PSSetShader(m_ps3D.Get(), nullptr, 0);
+
+    // Bind shadow map (t0) + comparison sampler (s1). When no shadow map exists
+    // bind null SRV; the shader branches on uShadowParams.x anyway.
+    ID3D11ShaderResourceView* shadowSrv = (m_shadowReady && m_shadowSrv) ? m_shadowSrv.Get() : nullptr;
+    m_context->PSSetShaderResources(0, 1, &shadowSrv);
+    ID3D11SamplerState* shadowSampler = m_shadowSampler.Get();
+    m_context->PSSetSamplers(1, 1, &shadowSampler);
 }
 
 void Renderer::ApplySceneConstants(const Mat4& world, const Color& tint) {
@@ -958,6 +1166,7 @@ void Renderer::ApplySceneConstants(const Mat4& world, const Color& tint) {
     std::memcpy(&sc.data[16], world.m, sizeof(float) * 16);
     const Mat4 normal = NormalMatrix(world);
     std::memcpy(&sc.data[32], normal.m, sizeof(float) * 16);
+    std::memcpy(&sc.data[kLightViewProjSlot * 4], m_scene3D.lightViewProj.m, sizeof(float) * 16);
 
     sc.data[kLightDirSlot * 4 + 0] = m_scene3D.lightDir.x;
     sc.data[kLightDirSlot * 4 + 1] = m_scene3D.lightDir.y;
@@ -981,6 +1190,12 @@ void Renderer::ApplySceneConstants(const Mat4& world, const Color& tint) {
     sc.data[kTintSlot * 4 + 1] = tint.g;
     sc.data[kTintSlot * 4 + 2] = tint.b;
     sc.data[kTintSlot * 4 + 3] = tint.a;
+    const bool useShadow = m_scene3D.shadowsEnabled && m_shadowReady && m_shadowSrv;
+    sc.data[kShadowParamsSlot * 4 + 0] = useShadow ? 1.0f : 0.0f;
+    sc.data[kShadowParamsSlot * 4 + 1] = m_scene3D.shadowBias;
+    sc.data[kShadowParamsSlot * 4 + 2] = m_scene3D.shadowStrength;
+    sc.data[kShadowParamsSlot * 4 + 3] = m_scene3D.shadowMapSize;
+    sc.data[kShadowParams2Slot * 4 + 0] = m_scene3D.shadowNormalBias;
 
     D3D11_MAPPED_SUBRESOURCE mapped = {};
     if (SUCCEEDED(m_context->Map(m_sceneConstants.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
@@ -996,7 +1211,20 @@ void Renderer::DrawMesh(MeshId mesh, const Mat4& world, const Color& tint) {
     if (!m_in3D || mesh == InvalidMesh || mesh > m_meshes.size()) return;
     const Mesh& m = m_meshes[mesh - 1];
 
-    ApplySceneConstants(world, tint);
+    if (m_shadowPassActive) {
+        D3D11_MAPPED_SUBRESOURCE mapped = {};
+        if (SUCCEEDED(m_context->Map(m_shadowConstants.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+            ShadowConstants sc = {};
+            std::memcpy(sc.data, m_viewProj3D.m, sizeof(float) * 16);
+            std::memcpy(sc.data + 16, world.m, sizeof(float) * 16);
+            std::memcpy(mapped.pData, &sc, sizeof(sc));
+            m_context->Unmap(m_shadowConstants.Get(), 0);
+        }
+        ID3D11Buffer* cb = m_shadowConstants.Get();
+        m_context->VSSetConstantBuffers(kFirstResourceSlot, 1, &cb);
+    } else {
+        ApplySceneConstants(world, tint);
+    }
 
     UINT stride = kVertex3DStride;
     UINT offset = 0;
@@ -1044,6 +1272,11 @@ void Renderer::Bind2DPipeline() {
 void Renderer::End3D() {
     if (!m_in3D) return;
     m_in3D = false;
+    // Unbind shadow SRV to avoid SRV/DSV hazards on the next shadow pass.
+    if (m_context) {
+        ID3D11ShaderResourceView* nullSrv = nullptr;
+        m_context->PSSetShaderResources(0, 1, &nullSrv);
+    }
     if (m_postActive) {
         RenderPostProcess();
         m_postActive = false;

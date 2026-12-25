@@ -11,7 +11,7 @@ using Microsoft::WRL::ComPtr;
 
 namespace lightfeather {
 
-inline constexpr const char* kRendererVersion = "1.2.0";
+inline constexpr const char* kRendererVersion = "1.3.0";
 
 struct Color {
     float r, g, b, a;
@@ -43,6 +43,14 @@ struct Render3DParams {
     float fogStart = 45.0f;
     float fogEnd = 150.0f;
     float fogAmount = 0.85f;
+    // Optional directional shadow map (single cascade). When enabled, call
+    // BeginShadowPass()/EndShadowPass() before Begin3D() each frame.
+    bool shadowsEnabled = false;
+    Mat4 lightViewProj = Mat4{};
+    float shadowBias = 0.0012f;
+    float shadowNormalBias = 0.012f;
+    float shadowStrength = 0.48f;
+    float shadowMapSize = 2048.0f;
 };
 
 // Post-processing applied to the 3D pass before 2D UI/HUD is drawn on top.
@@ -90,6 +98,12 @@ public:
     // Creates an immutable indexed triangle mesh. Renderer owns it until Shutdown.
     MeshId CreateMesh(const Vertex3D* vertices, int vertexCount,
                       const uint32_t* indices, int indexCount);
+    // Optional directional shadow pass. Render casters with DrawMesh() between
+    // BeginShadowPass/EndShadowPass, then render the normal scene with Begin3D
+    // (set params.shadowsEnabled=true and params.lightViewProj to the same matrix).
+    bool BeginShadowPass(const Mat4& lightViewProj, int resolution = 2048);
+    void EndShadowPass();
+    bool HasShadowMap() const { return m_shadowSrv != nullptr; }
     // Starts a 3D pass: clears depth and binds the 3D shaders/raster state.
     // Flushes any pending 2D geometry first. Call End3D() before drawing 2D again.
     void Begin3D(const Render3DParams& params);
@@ -151,6 +165,8 @@ private:
     bool CreateDepthStencil();
     bool CreateShadersAndLayout();
     bool Create3DResources();
+    bool CreateShadowResources(int resolution);
+    void ReleaseShadowResources();
     bool CreatePostProcessResources();
     bool CreatePostProcessTargets();
     bool CreateVertexBuffer();
@@ -211,6 +227,19 @@ private:
     Mat4 m_viewProj3D;
     bool m_in3D = false;
     Color m_clearColor = Color{ 0.0f, 0.0f, 0.0f, 1.0f };
+
+    // Directional shadow map
+    ComPtr<ID3D11Texture2D> m_shadowTexture;
+    ComPtr<ID3D11DepthStencilView> m_shadowDsv;
+    ComPtr<ID3D11ShaderResourceView> m_shadowSrv;
+    ComPtr<ID3D11SamplerState> m_shadowSampler;
+    ComPtr<ID3D11RasterizerState> m_shadowRasterState;
+    ComPtr<ID3D11VertexShader> m_shadowVS;
+    ComPtr<ID3D11PixelShader> m_shadowPS; // null for depth-only
+    ComPtr<ID3D11Buffer> m_shadowConstants;
+    int m_shadowMapSize = 0;
+    bool m_shadowPassActive = false;
+    bool m_shadowReady = false;
 
     // Post-processing pipeline
     PostProcessParams m_post;

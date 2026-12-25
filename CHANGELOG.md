@@ -4,6 +4,11 @@ All notable changes to this project are documented in this file.
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] - 2026-12-25
+
+### Added
+- Directional shadow mapping for the 3D pass: BeginShadowPass / EndShadowPass, depth shadow map, PCF 3x3 sampling, and shadow parameters in Render3DParams (shadowsEnabled, lightViewProj, bias/strength/normal bias).
+
 ## [1.2.0] - 2026-12-25
 
 ### Added
