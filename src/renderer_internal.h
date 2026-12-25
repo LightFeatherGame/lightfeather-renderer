@@ -63,6 +63,9 @@ cbuffer Scene : register(b0) {
     float4 uReflectionSky;
     float4 uReflectionGround;
     float4 uMaterialParams; // x = reflectivity, y = roughness
+    float4 uPointLightPositionRange[4];
+    float4 uPointLightColorIntensity[4];
+    float4 uPointLightCount;
 };
 struct VSInput {
     float3 pos : POSITION;
@@ -152,6 +155,27 @@ float4 PSMain(PSInput input, bool facing : SV_IsFrontFace) : SV_TARGET {
     float3 base = input.col.rgb * uTint.rgb;
     float3 lit = base * (ambient + uLightColor.rgb * sun) + uLightColor.rgb * (spec + fresnel);
     lit += base * uShadowParams2.w; // emissive
+    if (uPointLightCount.x > 0.0) {
+        [unroll] for (int i = 0; i < 4; ++i) {
+            if (i < (int)uPointLightCount.x) {
+                float3 toLight = uPointLightPositionRange[i].xyz - input.worldPos;
+                float distanceToLight = length(toLight);
+                float range = max(uPointLightPositionRange[i].w, 0.001);
+                float attenuation = saturate(1.0 - distanceToLight / range);
+                attenuation *= attenuation;
+                float3 pointDir = toLight / max(distanceToLight, 0.001);
+                float pointNdl = saturate(dot(n, pointDir));
+                float3 pointColor = uPointLightColorIntensity[i].rgb *
+                                    (uPointLightColorIntensity[i].w * attenuation);
+                lit += base * pointColor * pointNdl;
+                if (uShadowParams2.y > 0.0 && pointNdl > 0.0) {
+                    float3 pointHalfDir = normalize(pointDir + viewDir);
+                    float pointSpec = pow(saturate(dot(n, pointHalfDir)), max(uShadowParams2.z, 1.0));
+                    lit += pointColor * pointSpec * uShadowParams2.y;
+                }
+            }
+        }
+    }
     if (uMaterialParams.x > 0.0) {
         float3 reflectedDir = reflect(-viewDir, n);
         float environmentBlend = smoothstep(-0.25, 0.65, reflectedDir.y);
@@ -375,7 +399,7 @@ constexpr UINT kVSyncPresentInterval = 1;
 constexpr UINT kNoVSyncPresentInterval = 0;
 
 // Offsets into the 3D constant buffer as float4 slots.
-constexpr int kSceneFloat4Slots = 16 * 4 + 12 * 4;
+constexpr int kSceneFloat4Slots = 16 * 4 + 21 * 4;
 constexpr int kLightViewProjSlot = 12; // float4 index, 4 slots
 constexpr int kLightDirSlot = 16;      // float4 index
 constexpr int kLightColorSlot = 17;
@@ -389,6 +413,9 @@ constexpr int kShadowParams2Slot = 24;
 constexpr int kReflectionSkySlot = 25;
 constexpr int kReflectionGroundSlot = 26;
 constexpr int kMaterialParamsSlot = 27;
+constexpr int kPointLightPositionSlot = 28;
+constexpr int kPointLightColorSlot = 32;
+constexpr int kPointLightCountSlot = 36;
 
 // Mirrors the HLSL cbuffer Scene exactly (column-major matrices).
 struct SceneConstants {

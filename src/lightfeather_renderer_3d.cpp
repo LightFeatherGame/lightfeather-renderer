@@ -288,6 +288,7 @@ void Renderer::Begin3D(const Render3DParams& params) {
         return;
     }
     m_scene3D = params;
+    m_scene3D.pointLightCount = std::min(params.pointLightCount, kMaxPointLights);
     m_scene3D.lightDir = Normalize(params.lightDir);
     if (Length(m_scene3D.lightDir) <= 0.0001f) m_scene3D.lightDir = Vec3{ 0.0f, 1.0f, 0.0f };
     m_viewProj3D = params.projection * params.view;
@@ -383,6 +384,20 @@ void Renderer::ApplySceneConstants(const Mat4& world, const Color& tint, const M
     sc.data[kReflectionGroundSlot * 4 + 2] = m_scene3D.reflectionGroundColor.b;
     sc.data[kMaterialParamsSlot * 4 + 0] = material.reflectivity;
     sc.data[kMaterialParamsSlot * 4 + 1] = material.roughness;
+    for (uint32_t i = 0; i < kMaxPointLights; ++i) {
+        const PointLight& light = m_scene3D.pointLights[i];
+        const int positionSlot = (kPointLightPositionSlot + static_cast<int>(i)) * 4;
+        const int colorSlot = (kPointLightColorSlot + static_cast<int>(i)) * 4;
+        sc.data[positionSlot + 0] = light.position.x;
+        sc.data[positionSlot + 1] = light.position.y;
+        sc.data[positionSlot + 2] = light.position.z;
+        sc.data[positionSlot + 3] = light.range;
+        sc.data[colorSlot + 0] = light.color.r;
+        sc.data[colorSlot + 1] = light.color.g;
+        sc.data[colorSlot + 2] = light.color.b;
+        sc.data[colorSlot + 3] = light.intensity;
+    }
+    sc.data[kPointLightCountSlot * 4] = static_cast<float>(m_scene3D.pointLightCount);
 
     D3D11_MAPPED_SUBRESOURCE mapped = {};
     if (SUCCEEDED(m_context->Map(m_sceneConstants.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {

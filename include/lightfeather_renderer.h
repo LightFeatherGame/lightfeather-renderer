@@ -2,6 +2,7 @@
 #include <d3d11.h>
 #include <dxgi.h>
 #include <wrl/client.h>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -11,7 +12,8 @@ using Microsoft::WRL::ComPtr;
 
 namespace lightfeather {
 
-inline constexpr const char* kRendererVersion = "1.8.0";
+inline constexpr const char* kRendererVersion = "1.9.0";
+inline constexpr uint32_t kMaxPointLights = 4;
 
 struct Color {
     float r, g, b, a;
@@ -29,6 +31,13 @@ struct Vertex3D {
     float x, y, z;
     float nx, ny, nz;
     float r, g, b, a;
+};
+
+struct PointLight {
+    Vec3 position;
+    Color color = Color{ 1.0f, 1.0f, 1.0f, 1.0f };
+    float intensity = 1.0f;
+    float range = 10.0f;
 };
 
 // Per-draw surface parameters for the 3D pass.
@@ -60,6 +69,8 @@ struct Render3DParams {
     Color fogColor = Color{ 0.64f, 0.78f, 0.92f, 1.0f };
     Color reflectionSkyColor = Color{ 0.48f, 0.66f, 0.90f, 1.0f };
     Color reflectionGroundColor = Color{ 0.20f, 0.18f, 0.16f, 1.0f };
+    std::array<PointLight, kMaxPointLights> pointLights{};
+    uint32_t pointLightCount = 0;
     float fogStart = 45.0f;
     float fogEnd = 150.0f;
     float fogAmount = 0.85f;

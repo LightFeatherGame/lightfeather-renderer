@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(lightfeather_renderer VERSION 1.8.0 LANGUAGES CXX)
+project(lightfeather_renderer VERSION 1.9.0 LANGUAGES CXX)
 
 if(NOT TARGET lightfeather_math)
     include(FetchContent)
