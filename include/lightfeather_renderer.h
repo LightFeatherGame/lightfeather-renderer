@@ -11,7 +11,7 @@ using Microsoft::WRL::ComPtr;
 
 namespace lightfeather {
 
-inline constexpr const char* kRendererVersion = "1.7.0";
+inline constexpr const char* kRendererVersion = "1.8.0";
 
 struct Color {
     float r, g, b, a;
@@ -37,6 +37,8 @@ struct MaterialParams {
     float shininess = 32.0f;  // Blinn-Phong exponent
     float emissive = 0.0f;    // unlit self-illumination (0..1+)
     float _pad = 0.0f;
+    float reflectivity = 0.0f; // procedural sky/ground reflection strength (0..1)
+    float roughness = 0.35f;   // reflection highlight width (0 = sharp, 1 = broad)
 };
 
 // Per-frame renderer counters (reset in BeginFrame).
@@ -56,6 +58,8 @@ struct Render3DParams {
     Color lightColor = Color{ 1.0f, 0.95f, 0.85f, 1.0f };
     Color ambientColor = Color{ 0.42f, 0.48f, 0.58f, 1.0f };
     Color fogColor = Color{ 0.64f, 0.78f, 0.92f, 1.0f };
+    Color reflectionSkyColor = Color{ 0.48f, 0.66f, 0.90f, 1.0f };
+    Color reflectionGroundColor = Color{ 0.20f, 0.18f, 0.16f, 1.0f };
     float fogStart = 45.0f;
     float fogEnd = 150.0f;
     float fogAmount = 0.85f;

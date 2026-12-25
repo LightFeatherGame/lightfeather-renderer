@@ -60,6 +60,9 @@ cbuffer Scene : register(b0) {
     float4 uTint;
     float4 uShadowParams;  // x = enabled, y = bias, z = strength, w = map size
     float4 uShadowParams2; // x = normal bias, y = specular, z = shininess, w = emissive
+    float4 uReflectionSky;
+    float4 uReflectionGround;
+    float4 uMaterialParams; // x = reflectivity, y = roughness
 };
 struct VSInput {
     float3 pos : POSITION;
@@ -132,16 +135,34 @@ float4 PSMain(PSInput input, bool facing : SV_IsFrontFace) : SV_TARGET {
     float shadow = SampleShadow(input.shadowPos, ndl);
     float sun = ndl * lerp(1.0, shadow, saturate(uShadowParams.z));
 
-    float3 viewDir = normalize(uCameraPos.xyz - input.worldPos);
-    float3 halfDir = normalize(l + viewDir);
-    float specPow = max(uShadowParams2.z, 1.0);
-    float spec = pow(saturate(dot(n, halfDir)), specPow) * uShadowParams2.y;
-    spec *= lerp(0.15, 1.0, shadow); // keep a little rim/spec in penumbra
-    float fresnel = pow(1.0 - saturate(dot(n, viewDir)), 4.0) * uShadowParams2.y * 0.35;
+    float3 viewDir = float3(0.0, 0.0, 1.0);
+    if (uShadowParams2.y > 0.0 || uMaterialParams.x > 0.0) {
+        viewDir = normalize(uCameraPos.xyz - input.worldPos);
+    }
+    float spec = 0.0;
+    float fresnel = 0.0;
+    if (uShadowParams2.y > 0.0) {
+        float3 halfDir = normalize(l + viewDir);
+        float specPow = max(uShadowParams2.z, 1.0);
+        spec = pow(saturate(dot(n, halfDir)), specPow) * uShadowParams2.y;
+        spec *= lerp(0.15, 1.0, shadow); // keep a little rim/spec in penumbra
+        fresnel = pow(1.0 - saturate(dot(n, viewDir)), 4.0) * uShadowParams2.y * 0.35;
+    }
 
     float3 base = input.col.rgb * uTint.rgb;
     float3 lit = base * (ambient + uLightColor.rgb * sun) + uLightColor.rgb * (spec + fresnel);
     lit += base * uShadowParams2.w; // emissive
+    if (uMaterialParams.x > 0.0) {
+        float3 reflectedDir = reflect(-viewDir, n);
+        float environmentBlend = smoothstep(-0.25, 0.65, reflectedDir.y);
+        float3 environment = lerp(uReflectionGround.rgb, uReflectionSky.rgb, environmentBlend);
+        float sunPower = lerp(256.0, 8.0, saturate(uMaterialParams.y));
+        environment += uLightColor.rgb * pow(saturate(dot(reflectedDir, l)), sunPower);
+        float viewFresnel = pow(1.0 - saturate(dot(n, viewDir)), 5.0);
+        float reflectance = lerp(0.02, 0.95, saturate(uMaterialParams.x));
+        float reflectionWeight = reflectance + (1.0 - reflectance) * viewFresnel;
+        lit = lerp(lit, environment, saturate(uMaterialParams.x * reflectionWeight));
+    }
     float dist = distance(input.worldPos, uCameraPos.xyz);
     float fog = saturate((dist - uFogParams.x) / max(uFogParams.y - uFogParams.x, 0.001));
     lit = lerp(lit, uFogColor.rgb, fog * uFogParams.z);
@@ -354,7 +375,7 @@ constexpr UINT kVSyncPresentInterval = 1;
 constexpr UINT kNoVSyncPresentInterval = 0;
 
 // Offsets into the 3D constant buffer as float4 slots.
-constexpr int kSceneFloat4Slots = 16 + 16 + 16 + 16 + 7 * 4 + 2 * 4;
+constexpr int kSceneFloat4Slots = 16 * 4 + 12 * 4;
 constexpr int kLightViewProjSlot = 12; // float4 index, 4 slots
 constexpr int kLightDirSlot = 16;      // float4 index
 constexpr int kLightColorSlot = 17;
@@ -365,6 +386,9 @@ constexpr int kCameraPosSlot = 21;
 constexpr int kTintSlot = 22;
 constexpr int kShadowParamsSlot = 23;
 constexpr int kShadowParams2Slot = 24;
+constexpr int kReflectionSkySlot = 25;
+constexpr int kReflectionGroundSlot = 26;
+constexpr int kMaterialParamsSlot = 27;
 
 // Mirrors the HLSL cbuffer Scene exactly (column-major matrices).
 struct SceneConstants {

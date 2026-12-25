@@ -375,6 +375,14 @@ void Renderer::ApplySceneConstants(const Mat4& world, const Color& tint, const M
     sc.data[kShadowParams2Slot * 4 + 1] = material.specular;
     sc.data[kShadowParams2Slot * 4 + 2] = material.shininess;
     sc.data[kShadowParams2Slot * 4 + 3] = material.emissive;
+    sc.data[kReflectionSkySlot * 4 + 0] = m_scene3D.reflectionSkyColor.r;
+    sc.data[kReflectionSkySlot * 4 + 1] = m_scene3D.reflectionSkyColor.g;
+    sc.data[kReflectionSkySlot * 4 + 2] = m_scene3D.reflectionSkyColor.b;
+    sc.data[kReflectionGroundSlot * 4 + 0] = m_scene3D.reflectionGroundColor.r;
+    sc.data[kReflectionGroundSlot * 4 + 1] = m_scene3D.reflectionGroundColor.g;
+    sc.data[kReflectionGroundSlot * 4 + 2] = m_scene3D.reflectionGroundColor.b;
+    sc.data[kMaterialParamsSlot * 4 + 0] = material.reflectivity;
+    sc.data[kMaterialParamsSlot * 4 + 1] = material.roughness;
 
     D3D11_MAPPED_SUBRESOURCE mapped = {};
     if (SUCCEEDED(m_context->Map(m_sceneConstants.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
