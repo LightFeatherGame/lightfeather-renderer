@@ -433,7 +433,6 @@ bool Renderer::Initialize(HWND hwnd, int width, int height) {
     m_height = height;
     if (!CreateDeviceAndSwapChain(hwnd)) return false;
     if (!CreateRenderTarget()) return false;
-    if (!CreateDepthStencil()) return false;
     if (!CreateShadersAndLayout()) return false;
     // 3D/post-process resources are created lazily on first 3D use so 2D-only
     // games do not depend on 3D shader compilation/resources.
@@ -1236,6 +1235,9 @@ void Renderer::Begin3D(const Render3DParams& params) {
     if (m_post.enabled && !m_postVS) {
         CreatePostProcessResources(); // optional
     }
+    // The depth/stencil view is only needed for 3D; create it lazily so 2D-only
+    // games do not allocate a depth texture/view at all.
+    if (!m_dsv && !CreateDepthStencil()) return;
     if (!m_rtv || !m_dsv || !m_vs3D || !m_ps3D || !m_layout3D || !m_sceneConstants || !m_rasterState3D) {
         return;
     }
@@ -1572,7 +1574,6 @@ void Renderer::OnResize(int width, int height) {
     ReleaseDepthStencil();
     m_swapChain->ResizeBuffers(0, m_width, m_height, DXGI_FORMAT_UNKNOWN, m_swapChainFlags);
     CreateRenderTarget();
-    CreateDepthStencil();
     if (m_postVS) CreatePostProcessTargets();
 }
 
