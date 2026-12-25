@@ -1,8 +1,12 @@
 # lightfeather-renderer
-> **Версия 1.5.0** · [CHANGELOG](CHANGELOG.md) · [Лицензия MIT](LICENSE) · [Релизы](https://github.com/LightFeatherGame/lightfeather-renderer/releases)
+> **Версия 1.6.0** · [CHANGELOG](CHANGELOG.md) · [Лицензия MIT](LICENSE) · [Релизы](https://github.com/LightFeatherGame/lightfeather-renderer/releases)
 
 [![Build](https://github.com/LightFeatherGame/lightfeather-renderer/actions/workflows/build.yml/badge.svg)](https://github.com/LightFeatherGame/lightfeather-renderer/actions/workflows/build.yml)
 DirectX 11 renderer library for LightFeather Engine: device/swapchain, embedded HLSL shaders, batched 2D rectangles/textures, indexed 3D meshes and post-processing.
+
+## 2D-only and 3D independence
+- 2D-only games use only the batched 2D path (`BeginFrame` / `DrawRect` / `DrawTextured*` / `EndFrame`). 3D shaders, 3D pipeline resources, depth/stencil view and post-process targets are created lazily on the first `Begin3D` (or first `End3D`-dependent use), so a 2D-only game does not allocate or require any 3D resources.
+- 3D games must call `Begin3D` before any `DrawMesh`/`DrawMeshInstanced` and `End3D()` to return to the 2D pipeline.
 
 ## 3D meshes
 - Per-draw materials: MaterialParams (specular, shininess, emissive) with Blinn-Phong specular/fresnel in the 3D shader.

@@ -11,7 +11,7 @@ using Microsoft::WRL::ComPtr;
 
 namespace lightfeather {
 
-inline constexpr const char* kRendererVersion = "1.5.0";
+inline constexpr const char* kRendererVersion = "1.6.0";
 
 struct Color {
     float r, g, b, a;

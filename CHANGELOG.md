@@ -4,6 +4,12 @@ All notable changes to this project are documented in this file.
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.0] - 2026-12-25
+
+### Changed
+- 3D resources (3D shaders/pipelines, depth/stencil view, post-process targets) are now created lazily on the first `Begin3D` instead of during `Initialize`, so 2D-only games do not need any 3D resources.
+- Removed the redundant `ClearRenderTargetView` for the backbuffer when rendering into the scene offscreen target, and the redundant pipeline rebind/state restoration after the shadow pass.
+
 ## [1.5.0] - 2026-12-25
 
 ### Added
