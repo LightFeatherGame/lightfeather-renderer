@@ -4,6 +4,17 @@ All notable changes to this project are documented in this file.
 Format based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.10.0] - 2026-12-25
+
+### Added
+- 2D batch diagnostics in `RenderStats`: `capacityGrowths` and `batchOverflows`.
+- Real DX11 device test covering full-batch reuse, one-call capacity growth, pixel correctness, clipping, texture changes, mid-frame resize and device re-creation.
+
+### Changed
+- The 2D vertex batcher now writes into pre-sized indexed storage, reuses the same buffer after a flush and grows only for a single batch that exceeds current capacity.
+- `DrawTexturedRects` reserves capacity for the complete call before emitting quads, avoiding repeated capacity flushes for large runs.
+- `OnResize` restores the bound 2D pipeline after recreating targets, and `Shutdown` clears reusable buffer state and frame counters.
+
 ## [1.7.0] - 2026-12-25
 
 ### Added

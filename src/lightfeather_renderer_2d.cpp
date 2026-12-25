@@ -2,6 +2,16 @@
 #include "renderer_internal.h"
 
 namespace lightfeather {
+namespace {
+
+static constexpr size_t kGrowFloorVertices = 6000;
+
+size_t VertexCapacityLimit() noexcept {
+    return static_cast<size_t>((std::numeric_limits<UINT>::max)()) / sizeof(Vertex);
+}
+
+} // namespace
+
 bool Renderer::CreateShadersAndLayout() {
     UINT compileFlags = D3DCOMPILE_ENABLE_STRICTNESS;
 #ifdef _DEBUG
@@ -147,14 +157,85 @@ void Renderer::SetBatchTexture(TextureId texture) {
 }
 
 bool Renderer::CreateVertexBuffer() {
+    static_assert(kDefaultMaxVertices % kVerticesPerQuad == 0,
+                  "default vertex capacity must hold whole quads");
+    m_vertices.resize(m_maxVertices);
+    m_vertexCount = 0;
     D3D11_BUFFER_DESC bd = {};
     bd.Usage = D3D11_USAGE_DYNAMIC;
     bd.ByteWidth = static_cast<UINT>(sizeof(Vertex) * m_maxVertices);
     bd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
     bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-    HRESULT hr = m_device->CreateBuffer(&bd, nullptr, &m_vertexBuffer);
-    if (FAILED(hr)) return false;
-    m_vertices.reserve(m_maxVertices);
+    const HRESULT hr = m_device->CreateBuffer(&bd, nullptr, &m_vertexBuffer);
+    if (FAILED(hr)) {
+        m_vertices.clear();
+        return false;
+    }
+    return true;
+}
+
+Vertex* Renderer::ReserveVertices(size_t count) {
+    if (count == 0 || !m_rtv || !m_vertexBuffer || !m_device) return nullptr;
+    const size_t capacityLimit = VertexCapacityLimit();
+    if (count > capacityLimit) return nullptr;
+
+    if (count > m_maxVertices) {
+        // The new item cannot fit in the current buffer at all. Preserve all
+        // previously appended vertices in their own draw before replacing it.
+        if (m_vertexCount != 0) {
+            Flush();
+            ++m_stats.batchOverflows;
+        }
+        if (!EnsureVertexDemand(count)) return nullptr;
+    } else if (m_vertexCount > m_maxVertices - count) {
+        // Normal full-batch reuse: flush into the existing GPU/CPU storage.
+        Flush();
+        ++m_stats.batchOverflows;
+    }
+
+    if (m_vertexCount > m_maxVertices || count > m_maxVertices - m_vertexCount) return nullptr;
+    return m_vertices.data() + m_vertexCount;
+}
+
+bool Renderer::EnsureVertexDemand(size_t demand) {
+    if (!m_rtv || !m_vertexBuffer || !m_device || demand == 0) return false;
+    const size_t capacityLimit = VertexCapacityLimit();
+    if (demand > capacityLimit) return false;
+    if (demand <= m_maxVertices) return true;
+
+    // Double capacity (with a modest floor), while holding whole quads and
+    // rejecting overflow before allocating either CPU or GPU memory.
+    const size_t doubled = m_maxVertices > capacityLimit / 2 ? capacityLimit : m_maxVertices * 2;
+    const size_t requested = demand > capacityLimit / 2 ? capacityLimit : demand * 2;
+    const size_t capacity = (std::min)(capacityLimit,
+        (std::max)({ demand, kGrowFloorVertices, doubled, requested }));
+    if (capacity <= m_maxVertices) return false;
+    const size_t rounded = capacity - (capacity % kVerticesPerQuad);
+    if (rounded < demand || rounded <= m_maxVertices) return false;
+
+    std::vector<Vertex> newVertices;
+    try {
+        newVertices.resize(rounded);
+    } catch (...) {
+        return false;
+    }
+    D3D11_BUFFER_DESC bd = {};
+    bd.Usage = D3D11_USAGE_DYNAMIC;
+    bd.ByteWidth = static_cast<UINT>(sizeof(Vertex) * rounded);
+    bd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+    bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    ComPtr<ID3D11Buffer> buffer;
+    if (FAILED(m_device->CreateBuffer(&bd, nullptr, &buffer))) return false;
+    if (!m_rtv || !m_context) return false;
+    m_vertexBuffer = buffer;
+    m_vertices.swap(newVertices);
+    m_maxVertices = rounded;
+    m_vertexCount = 0;
+    ++m_stats.capacityGrowths;
+    UINT stride = sizeof(Vertex);
+    UINT offset = 0;
+    ID3D11Buffer* vb = m_vertexBuffer.Get();
+    m_context->IASetVertexBuffers(kFirstResourceSlot, 1, &vb, &stride, &offset);
     return true;
 }
 
@@ -163,7 +244,8 @@ static float PxToNdcY(float y, int h) { return kNdcOrigin - (y / (float)h) * kNd
 
 void Renderer::DrawRect(float x, float y, float w, float h, const Color& color) {
     SetBatchTexture(m_whiteTexture);
-    if (m_vertices.size() + kVerticesPerQuad > m_maxVertices) Flush();
+    Vertex* out = ReserveVertices(kVerticesPerQuad);
+    if (!out) return;
 
     float x0 = PxToNdcX(x, m_width);
     float y0 = PxToNdcY(y, m_height);
@@ -177,12 +259,13 @@ void Renderer::DrawRect(float x, float y, float w, float h, const Color& color) 
     Vertex v4{ x1, y1, 0.0f, 0.0f, color.r, color.g, color.b, color.a };
     Vertex v5{ x0, y1, 0.0f, 0.0f, color.r, color.g, color.b, color.a };
 
-    m_vertices.push_back(v0);
-    m_vertices.push_back(v1);
-    m_vertices.push_back(v2);
-    m_vertices.push_back(v3);
-    m_vertices.push_back(v4);
-    m_vertices.push_back(v5);
+    out[0] = v0;
+    out[1] = v1;
+    out[2] = v2;
+    out[3] = v3;
+    out[4] = v4;
+    out[5] = v5;
+    m_vertexCount += kVerticesPerQuad;
 }
 
 void Renderer::DrawTexturedRect(float x, float y, float w, float h,
@@ -198,21 +281,38 @@ void Renderer::DrawTexturedRects(const float* rectsUV, int count,
     if (texture == InvalidTexture) return;
     SetBatchTexture(texture);
 
+    const size_t capacityLimit = VertexCapacityLimit();
+    if (static_cast<size_t>(count) > capacityLimit / kVerticesPerQuad) return;
+    const size_t requestedVertices = static_cast<size_t>(count) * kVerticesPerQuad;
+    if (requestedVertices > m_maxVertices) {
+        if (m_vertexCount != 0) {
+            Flush();
+            ++m_stats.batchOverflows;
+        }
+        if (!EnsureVertexDemand(requestedVertices)) return;
+    }
+
     const Color& c = tint;
     for (int i = 0; i < count; ++i) {
-        if (m_vertices.size() + kVerticesPerQuad > m_maxVertices) Flush();
+        Vertex* out = ReserveVertices(kVerticesPerQuad);
+        if (!out) break;
         const float* q = rectsUV + (size_t)i * kFloatsPerTexturedQuad;
         const float x0 = PxToNdcX(q[0], m_width);
         const float y0 = PxToNdcY(q[1], m_height);
         const float x1 = PxToNdcX(q[0] + q[2], m_width);
         const float y1 = PxToNdcY(q[1] + q[3], m_height);
         const float u0 = q[4], v0 = q[5], u1 = q[6], v1 = q[7];
-        m_vertices.push_back({ x0, y0, u0, v0, c.r, c.g, c.b, c.a });
-        m_vertices.push_back({ x1, y0, u1, v0, c.r, c.g, c.b, c.a });
-        m_vertices.push_back({ x0, y1, u0, v1, c.r, c.g, c.b, c.a });
-        m_vertices.push_back({ x1, y0, u1, v0, c.r, c.g, c.b, c.a });
-        m_vertices.push_back({ x1, y1, u1, v1, c.r, c.g, c.b, c.a });
-        m_vertices.push_back({ x0, y1, u0, v1, c.r, c.g, c.b, c.a });
+        out[0] = { x0, y0, u0, v0, c.r, c.g, c.b, c.a };
+        out[1] = { x1, y0, u1, v0, c.r, c.g, c.b, c.a };
+        out[2] = { x0, y1, u0, v1, c.r, c.g, c.b, c.a };
+        out[3] = { x1, y0, u1, v0, c.r, c.g, c.b, c.a };
+        out[4] = { x1, y1, u1, v1, c.r, c.g, c.b, c.a };
+        out[5] = { x0, y1, u0, v1, c.r, c.g, c.b, c.a };
+        m_vertexCount += kVerticesPerQuad;
+        if (i + 1 < count && m_vertexCount > m_maxVertices - kVerticesPerQuad) {
+            Flush();
+            ++m_stats.batchOverflows;
+        }
     }
 }
 
@@ -221,23 +321,23 @@ void Renderer::DrawRectCentered(float cx, float cy, float w, float h, const Colo
 }
 
 void Renderer::Flush() {
-    if (m_vertices.empty()) return;
-    if (!m_rtv || !m_vertexBuffer) { m_vertices.clear(); return; }
+    if (m_vertexCount == 0) return;
+    const size_t submitted = m_vertexCount;
+    m_vertexCount = 0;
+    if (!m_rtv || !m_vertexBuffer || !m_context) return;
     D3D11_MAPPED_SUBRESOURCE mapped;
     HRESULT hr = m_context->Map(m_vertexBuffer.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped);
-    if (FAILED(hr)) { m_vertices.clear(); return; }
-    memcpy(mapped.pData, m_vertices.data(), sizeof(Vertex) * m_vertices.size());
+    if (FAILED(hr)) return;
+    memcpy(mapped.pData, m_vertices.data(), sizeof(Vertex) * submitted);
     m_context->Unmap(m_vertexBuffer.Get(), 0);
 
     ID3D11ShaderResourceView* view =
         (m_batchTexture != InvalidTexture && m_batchTexture <= m_textureViews.size())
             ? m_textureViews[m_batchTexture - 1].Get() : nullptr;
     m_context->PSSetShaderResources(0, 1, &view);
-    m_context->Draw(static_cast<UINT>(m_vertices.size()), 0);
+    m_context->Draw(static_cast<UINT>(submitted), 0);
     m_stats.drawCalls++;
-    m_stats.triangles += static_cast<uint32_t>(m_vertices.size() / 3);
-
-    m_vertices.clear();
+    m_stats.triangles += static_cast<uint32_t>(submitted / 3);
 }
 
 void Renderer::PushClipRect(float x, float y, float w, float h) {

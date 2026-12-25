@@ -18,6 +18,10 @@ bool Renderer::Initialize(HWND hwnd, int width, int height) {
 void Renderer::Shutdown() {
     m_in3D = false;
     m_postActive = false;
+    m_stats = RenderStats{};
+    m_vertexCount = 0;
+    std::vector<Vertex>().swap(m_vertices);
+    m_maxVertices = kDefaultMaxVertices;
     m_shadowPassActive = false;
     m_shadowReady = false;
     if (m_context) m_context->ClearState();
@@ -218,6 +222,9 @@ bool Renderer::OnResize(int width, int height) {
     m_width = width;
     m_height = height;
     if (m_postVS) CreatePostProcessTargets();
+    // OnResize may be called between queued 2D draws and Flush/EndFrame.
+    // Restore the 2D target/pipeline so pending vertices are not dropped.
+    Bind2DPipeline();
     return true;
 }
 
@@ -226,7 +233,7 @@ void Renderer::BeginFrame(const Color& clear) {
     m_postActive = false;
     m_clearColor = clear;
     m_stats = RenderStats{};
-    m_vertices.clear();
+    m_vertexCount = 0;
     m_batchTexture = m_whiteTexture;
     m_clipStack.clear();
     if (!m_rtv) return;

@@ -12,7 +12,7 @@ using Microsoft::WRL::ComPtr;
 
 namespace lightfeather {
 
-inline constexpr const char* kRendererVersion = "1.9.0";
+inline constexpr const char* kRendererVersion = "1.10.0";
 inline constexpr uint32_t kMaxPointLights = 4;
 
 struct Color {
@@ -51,11 +51,16 @@ struct MaterialParams {
 };
 
 // Per-frame renderer counters (reset in BeginFrame).
+// capacityGrowths counts dynamic buffer replacements after initialization.
+// batchOverflows counts partial batches flushed early to make room for more
+// geometry. Both are diagnostic counters and do not affect rendering.
 struct RenderStats {
     uint32_t drawCalls = 0;
     uint32_t triangles = 0;
     uint32_t meshDraws = 0;
     uint32_t shadowDraws = 0;
+    uint32_t capacityGrowths = 0;
+    uint32_t batchOverflows = 0;
 };
 
 // Lighting, fog and camera state for one 3D pass.
@@ -206,6 +211,9 @@ public:
     }
 
 private:
+#ifdef LIGHTFEATHER_RENDERER_TESTING
+    friend struct RendererTestAccess;
+#endif
     // Defaults for DXGI frame pacing and the dynamic vertex batch (1000 quads).
     static constexpr unsigned kDefaultMaxFrameLatency = 2;
     static constexpr size_t kDefaultMaxVertices = 6000;
@@ -235,6 +243,8 @@ private:
     void UpdatePostConstants(const void* data, size_t size);
     void Bind2DPipeline();
     void ApplySceneConstants(const Mat4& world, const Color& tint, const MaterialParams& material);
+    bool EnsureVertexDemand(size_t demand);
+    Vertex* ReserveVertices(size_t count);
     void SetBatchTexture(TextureId texture);
     void Flush();
 
@@ -328,7 +338,10 @@ private:
     TextureId m_whiteTexture = InvalidTexture;
     TextureId m_batchTexture = InvalidTexture;
 
+    // Store quads contiguously. Capacity may grow between frames; flushing a
+    // full batch rewinds m_vertexCount and keeps the same GPU buffer.
     std::vector<Vertex> m_vertices;
+    size_t m_vertexCount = 0;
     size_t m_maxVertices = kDefaultMaxVertices;
 };
 

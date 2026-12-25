@@ -1,5 +1,5 @@
 # lightfeather-renderer
-> **Версия 1.7.0** · [CHANGELOG](CHANGELOG.md) · [Лицензия MIT](LICENSE) · [Релизы](https://github.com/LightFeatherGame/lightfeather-renderer/releases)
+> **Версия 1.10.0** · [CHANGELOG](CHANGELOG.md) · [Лицензия MIT](LICENSE) · [Релизы](https://github.com/LightFeatherGame/lightfeather-renderer/releases)
 
 [![Build](https://github.com/LightFeatherGame/lightfeather-renderer/actions/workflows/build.yml/badge.svg)](https://github.com/LightFeatherGame/lightfeather-renderer/actions/workflows/build.yml)
 DirectX 11 renderer library for LightFeather Engine: device/swapchain, embedded HLSL shaders, batched 2D rectangles/textures, indexed 3D meshes and post-processing.
@@ -7,6 +7,13 @@ DirectX 11 renderer library for LightFeather Engine: device/swapchain, embedded 
 ## 2D-only and 3D independence
 - 2D-only games use only the batched 2D path (`BeginFrame` / `DrawRect` / `DrawTextured*` / `EndFrame`). 3D shaders, 3D pipeline resources, depth/stencil view and post-process targets are created lazily on the first `Begin3D` (or first `End3D`-dependent use), so a 2D-only game does not allocate or require any 3D resources.
 - 3D games must call `Begin3D` before any `DrawMesh`/`DrawMeshInstanced` and `End3D()` to return to the 2D pipeline.
+
+## 2D vertex batching
+- The renderer owns one pre-sized CPU vertex buffer and one dynamic GPU vertex buffer. Quads are written by index without per-vertex bounds checks; a full batch rewinds and reuses the same storage, so steady-state frames perform no vertex-vector growth or GPU buffer replacement.
+- A single `DrawTexturedRects()` call larger than the current capacity grows both buffers once (at least doubling, rounded to whole quads, bounded by a `UINT` byte-size limit). Subsequent frames reuse that capacity.
+- `RenderStats::capacityGrowths` reports post-init buffer replacements and `RenderStats::batchOverflows` reports bounded early flushes. Both reset in `BeginFrame()`.
+- `OnResize()` restores the 2D render target/pipeline immediately, so pending batches are not dropped. `Shutdown()` releases reusable-buffer state and resets frame counters.
+- The `lightfeather-engine` integration test (`tests/renderer_batch_test.cpp`) validates real DX11 pixels for full batches, growth, reuse, clipping, texture switches, resize and device re-creation.
 
 ## 3D meshes
 - Per-draw materials: MaterialParams (specular, shininess, emissive) with Blinn-Phong specular/fresnel in the 3D shader.
