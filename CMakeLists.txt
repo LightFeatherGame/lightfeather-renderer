@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.16)
-project(lightfeather_renderer VERSION 1.5.0 LANGUAGES CXX)
+project(lightfeather_renderer VERSION 1.7.0 LANGUAGES CXX)
 
 add_library(lightfeather_renderer STATIC
     src/lightfeather_renderer_common.cpp

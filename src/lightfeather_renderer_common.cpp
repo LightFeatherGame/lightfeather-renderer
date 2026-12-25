@@ -237,7 +237,9 @@ void Renderer::EndFrame() {
         interval = 0;
         presentFlags = DXGI_PRESENT_ALLOW_TEARING;
     }
+    if (m_beforePresent) m_beforePresent(m_presentCallbackContext);
     m_swapChain->Present(interval, presentFlags);
+    if (m_afterPresent) m_afterPresent(m_presentCallbackContext);
 }
 
 } // namespace lightfeather

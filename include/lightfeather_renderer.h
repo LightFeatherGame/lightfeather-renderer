@@ -11,7 +11,7 @@ using Microsoft::WRL::ComPtr;
 
 namespace lightfeather {
 
-inline constexpr const char* kRendererVersion = "1.6.0";
+inline constexpr const char* kRendererVersion = "1.7.0";
 
 struct Color {
     float r, g, b, a;
@@ -180,6 +180,16 @@ public:
     void WaitForFrameLatency();
     bool HasFrameLatencyWaitable() const { return m_frameLatencyWaitable != nullptr; }
 
+    // Optional callbacks bracket the DXGI Present call. The context is owned by
+    // the caller and is passed unchanged to both callbacks.
+    using PresentCallback = void (*)(void* context);
+    void SetPresentCallbacks(PresentCallback beforePresent, PresentCallback afterPresent,
+                             void* context) {
+        m_beforePresent = beforePresent;
+        m_afterPresent = afterPresent;
+        m_presentCallbackContext = context;
+    }
+
 private:
     // Defaults for DXGI frame pacing and the dynamic vertex batch (1000 quads).
     static constexpr unsigned kDefaultMaxFrameLatency = 2;
@@ -227,6 +237,9 @@ private:
     unsigned m_maxFrameLatency = kDefaultMaxFrameLatency;
     UINT m_swapChainFlags = 0;
     HANDLE m_frameLatencyWaitable = nullptr;
+    PresentCallback m_beforePresent = nullptr;
+    PresentCallback m_afterPresent = nullptr;
+    void* m_presentCallbackContext = nullptr;
 
     ComPtr<ID3D11Device> m_device;
     ComPtr<ID3D11DeviceContext> m_context;

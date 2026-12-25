@@ -1,5 +1,5 @@
 # lightfeather-renderer
-> **Версия 1.6.0** · [CHANGELOG](CHANGELOG.md) · [Лицензия MIT](LICENSE) · [Релизы](https://github.com/LightFeatherGame/lightfeather-renderer/releases)
+> **Версия 1.7.0** · [CHANGELOG](CHANGELOG.md) · [Лицензия MIT](LICENSE) · [Релизы](https://github.com/LightFeatherGame/lightfeather-renderer/releases)
 
 [![Build](https://github.com/LightFeatherGame/lightfeather-renderer/actions/workflows/build.yml/badge.svg)](https://github.com/LightFeatherGame/lightfeather-renderer/actions/workflows/build.yml)
 DirectX 11 renderer library for LightFeather Engine: device/swapchain, embedded HLSL shaders, batched 2D rectangles/textures, indexed 3D meshes and post-processing.
@@ -30,8 +30,9 @@ DirectX 11 renderer library for LightFeather Engine: device/swapchain, embedded 
 ## Low-latency presentation
 - Flip-model swap chain (`DXGI_SWAP_EFFECT_FLIP_DISCARD`) with `DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT`; falls back to the classic discard model if unavailable.
 - `SetMaximumFrameLatency(n)` (1 = lowest), `WaitForFrameLatency()` (blocks until the GPU/queue can accept a new frame), `SetVSync(bool)`.
+- Optional `SetPresentCallbacks(beforePresent, afterPresent, context)` hooks run immediately around the DXGI `Present` call. They can separate render submission timing from presentation wait time.
 - These are the DXGI mechanisms NVIDIA Reflex / AMD Anti-Lag integrate with, so the engine can pace frames before sampling input.
 
 ## Constants
-- The default limits (`kDefaultMaxFrameLatency`, `kDefaultMaxVertices`) live in `include/lightfeather_renderer.h`; the remaining DX11 constants (feature levels, swap chain buffer count, HLSL entry points/targets, vertex layout offsets, batch stride, wait timeout, frame latency bounds, post-processing buffer layout) are named in the anonymous namespace of `src/lightfeather_renderer.cpp`.
+- The default limits (`kDefaultMaxFrameLatency`, `kDefaultMaxVertices`) live in `include/lightfeather_renderer.h`; the remaining DX11 constants (feature levels, swap chain buffer count, HLSL entry points/targets, vertex layout offsets, batch stride, wait timeout, frame latency bounds, post-processing buffer layout) are named in the anonymous namespace of the renderer implementation files.
 - HLSL shader sources (`kShaderSource`, `kShader3DSource`, `kPostShaderSource`) are kept verbatim; input layout offsets are derived from `Vertex` / `Vertex3D` via `offsetof` so they stay in sync.
