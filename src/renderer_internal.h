@@ -231,12 +231,20 @@ float4 VSMainInstanced(VSInstInput input) : SV_POSITION {
 const char* kPostShaderSource = R"HLSL(
 Texture2D g_scene : register(t0);
 Texture2D g_bloom : register(t1);
+Texture2D g_ao : register(t2);
+Texture2D g_depth : register(t3);
+Texture2D g_history : register(t4);
+Texture2DMS<float> g_depthMs : register(t5);
 SamplerState g_sampler : register(s0);
 cbuffer PostParams : register(b0) {
-    float4 p0; // x = exposure, y = threshold, z = bloom intensity, w = spread
-    float4 p1; // x = vignette, y = saturation, z = contrast, w = grain
-    float4 p2; // x = texelW, y = texelH, z = time, w = chromatic aberration
-    float4 p3; // x = blurDirX, y = blurDirY, z = fxaa, w = tonemap
+    float4 p0; // composite: exposure/threshold/bloom/spread; AO: invW/invH/near/far
+    float4 p1; // composite: vignette/saturation/contrast/grain; AO: projX/projY/radius/intensity
+    float4 p2; // composite: invW/invH/time/chroma; AO: fullTexelX/fullTexelY/bias/unused
+    float4 p3; // composite: blurDirX/blurDirY/fxaa/tonemap; AO blur: halfTexelX/halfTexelY
+    float4 p4; // composite: x = SSAO composite strength, y = SSAO applied, z = TAA active
+    float4 p5; // reserved for future temporal parameters
+    column_major float4x4 uInvViewProj;
+    column_major float4x4 uPrevViewProj;
 };
 struct PSInput {
     float4 pos : SV_POSITION;
@@ -309,8 +317,153 @@ float3 ApplyFxaa(float2 uv, float3 rgbM) {
 float3 ACESFilm(float3 x) {
     return saturate((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14));
 }
+// Screen-space ambient occlusion reconstructs view-space positions from the
+// resolved depth buffer. A 12-sample hemisphere rotated per pixel is rendered
+// at half resolution, then softened by a 5x5 Gaussian pass.
+float LoadDepth(float2 uv) {
+    int2 fullSize = max(int2(round(float2(1.0 / max(p2.x, 0.000001),
+                                              1.0 / max(p2.y, 0.000001)))), int2(1, 1));
+    int2 pixel = clamp(int2(uv * float2(fullSize)), int2(0, 0), fullSize - 1);
+    return g_depth.Load(int3(pixel, 0));
+}
+float3 SsaoViewPos(float2 uv, float depth) {
+    float nearZ = p0.z;
+    float farZ = p0.w;
+    float z = nearZ * farZ / max(farZ - depth * (farZ - nearZ), 0.0001);
+    float x = (uv.x * 2.0 - 1.0) * z / max(p1.x, 0.0001);
+    float y = (1.0 - uv.y * 2.0) * z / max(p1.y, 0.0001);
+    return float3(x, y, z);
+}
+float4 PSSsao(PSInput input) : SV_TARGET {
+    float2 uv = input.uv;
+    float depth = LoadDepth(uv);
+    if (depth >= 0.99999) return float4(1.0, 1.0, 1.0, 1.0);
+    float3 center = SsaoViewPos(uv, depth);
+    float2 fullTexel = float2(p2.x, p2.y);
+    float rightDepth = LoadDepth(uv + float2(fullTexel.x, 0.0));
+    float downDepth = LoadDepth(uv + float2(0.0, fullTexel.y));
+    float3 rightPos = SsaoViewPos(uv + float2(fullTexel.x, 0.0), rightDepth);
+    float3 downPos = SsaoViewPos(uv + float2(0.0, fullTexel.y), downDepth);
+    float3 rawNormal = cross(rightPos - center, downPos - center);
+    float normalLengthSq = dot(rawNormal, rawNormal);
+    float maxNeighborDelta = max(center.z * 0.05, 0.01);
+    if (!(normalLengthSq > 0.00000001) ||
+        rightDepth >= 0.99999 || downDepth >= 0.99999 ||
+        abs(rightPos.z - center.z) > maxNeighborDelta ||
+        abs(downPos.z - center.z) > maxNeighborDelta) {
+        return float4(1.0, 1.0, 1.0, 1.0);
+    }
+    float3 normal = rawNormal * rsqrt(normalLengthSq);
+
+    float angle = frac(52.9829189 * frac(dot(input.pos.xy, float2(0.06711056, 0.00583715)))) * 6.2831853;
+    float3 randomVec = float3(cos(angle), sin(angle), 0.0);
+    float3 tangent = randomVec - normal * dot(randomVec, normal);
+    if (dot(tangent, tangent) < 0.0001) tangent = cross(normal, float3(0.0, 1.0, 0.0));
+    tangent = normalize(tangent);
+    float3 bitangent = cross(normal, tangent);
+    const float3 kernel[12] = {
+        float3(0.0588, 0.0588, 0.0588), float3(-0.1823, 0.0882, 0.1425),
+        float3(0.3071, -0.1337, 0.1831), float3(-0.0484, -0.3402, 0.1795),
+        float3(0.2361, 0.2866, 0.2378), float3(-0.4950, 0.1068, 0.2354),
+        float3(0.1963, -0.4872, 0.3101), float3(0.5382, 0.3055, 0.2578),
+        float3(-0.3109, 0.5734, 0.4071), float3(0.7309, -0.3085, 0.3037),
+        float3(-0.7040, -0.3906, 0.6024), float3(0.4605, 0.7115, 0.5508)
+    };
+    float occlusion = 0.0;
+    float radius = p1.z;
+    [unroll] for (int i = 0; i < 12; ++i) {
+        float scale = 0.25 + 0.75 * ((float)(i + 1) / 12.0);
+        float3 offset = tangent * kernel[i].x + bitangent * kernel[i].y + normal * kernel[i].z;
+        float3 samplePos = center + offset * radius * scale;
+        float2 sampleUv = float2(samplePos.x * p1.x / samplePos.z * 0.5 + 0.5,
+                                 0.5 - samplePos.y * p1.y / samplePos.z * 0.5);
+        if (sampleUv.x < 0.0 || sampleUv.x > 1.0 || sampleUv.y < 0.0 || sampleUv.y > 1.0) continue;
+        float sampleDepth = LoadDepth(sampleUv);
+        float sampleZ = p0.z * p0.w / max(p0.w - sampleDepth * (p0.w - p0.z), 0.0001);
+        float range = smoothstep(0.0, 1.0, radius / max(abs(center.z - sampleZ), 0.0001));
+        occlusion += (sampleZ < samplePos.z - p2.z ? 1.0 : 0.0) * range;
+    }
+    float ao = pow(saturate(1.0 - occlusion / 12.0), 1.45);
+    return float4(ao, ao, ao, 1.0);
+}
+// Manual depth resolve for multisampled targets. Read every MSAA sample and
+// keep the nearest view depth for SSAO/TAA instead of relying on driver-specific
+// depth ResolveSubresource behavior.
+float4 PSDepthResolve(PSInput input) : SV_TARGET {
+    int2 pixel = int2(max(input.pos.xy, float2(0.0, 0.0)));
+    const int count = clamp((int)(p0.x + 0.5), 1, 8);
+    float nearest = 1.0;
+    [loop] for (int sampleIndex = 0; sampleIndex < 8; ++sampleIndex) {
+        if (sampleIndex >= count) break;
+        nearest = min(nearest, g_depthMs.Load(pixel, sampleIndex));
+    }
+    return float4(nearest, 0.0, 0.0, 1.0);
+}
+float4 PSSsaoBlur(PSInput input) : SV_TARGET {
+    float2 texel = p3.xy;
+    float sum = 0.0;
+    float weightSum = 0.0;
+    [unroll] for (int y = -2; y <= 2; ++y) {
+        [unroll] for (int x = -2; x <= 2; ++x) {
+            float weight = exp(-0.20 * (float)(x * x + y * y));
+            sum += g_ao.SampleLevel(g_sampler, input.uv + float2(x, y) * texel, 0).r * weight;
+            weightSum += weight;
+        }
+    }
+    float ao = sum / max(weightSum, 0.0001);
+    return float4(ao, ao, ao, 1.0);
+}
+float3 TaaCurrent(float2 uv) {
+    float3 c = g_scene.SampleLevel(g_sampler, uv, 0).rgb;
+    float ao = lerp(1.0, g_ao.SampleLevel(g_sampler, uv, 0).r, p1.x);
+    return c * ao;
+}
+float4 PSTaa(PSInput input) : SV_TARGET {
+    float2 uv = input.uv;
+    float2 texel = float2(p2.x, p2.y);
+    float3 current = TaaCurrent(uv);
+    float alpha = saturate(p0.w);
+    if (alpha >= 0.999) return float4(current, 1.0);
+
+    float depth = LoadDepth(uv);
+    float4 clip = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, depth, 1.0);
+    float4 world = mul(uInvViewProj, clip);
+    float invW = abs(world.w) > 0.0001 ? 1.0 / world.w : 1.0;
+    world *= invW;
+    float4 previousClip = mul(uPrevViewProj, float4(world.xyz, 1.0));
+    float prevW = abs(previousClip.w) > 0.0001 ? 1.0 / previousClip.w : 1.0;
+    float2 prevUv = float2(previousClip.x * prevW * 0.5 + 0.5,
+                           0.5 - previousClip.y * prevW * 0.5);
+    if (prevUv.x < 0.0 || prevUv.x > 1.0 || prevUv.y < 0.0 || prevUv.y > 1.0) {
+        return float4(current, 1.0);
+    }
+
+    // Clamp history to the local colour distribution of the new frame. This
+    // rejects ghost trails on disoccluded silhouettes and fast-moving ducks
+    // while preserving subpixel detail on stable edges.
+    float3 lo = current;
+    float3 hi = current;
+    [unroll] for (int y = -1; y <= 1; ++y) {
+        [unroll] for (int x = -1; x <= 1; ++x) {
+            if (x == 0 && y == 0) continue;
+            float3 n = TaaCurrent(uv + float2((float)x, (float)y) * texel);
+            lo = min(lo, n);
+            hi = max(hi, n);
+        }
+    }
+    float3 history = g_history.SampleLevel(g_sampler, prevUv, 0).rgb;
+    history = clamp(history, lo, hi);
+    float feedback = saturate(p1.z);
+    float mismatch = saturate(length(history - current) * 3.0);
+    alpha = saturate(alpha + mismatch * feedback);
+    return float4(max(lerp(history, current, alpha), 0.0), 1.0);
+}
 float4 PSComposite(PSInput input) : SV_TARGET {
     float3 c = ApplyFxaa(input.uv, SampleScene(input.uv));
+    if (p4.y > 0.5) {
+        float ao = g_ao.SampleLevel(g_sampler, input.uv, 0).r;
+        c *= lerp(1.0, ao, saturate(p4.x));
+    }
     c += g_bloom.Sample(g_sampler, input.uv).rgb * p0.z;
     c *= p0.x;
     c = (p3.w > 0.5) ? ACESFilm(c) : saturate(c);
@@ -329,7 +482,11 @@ float4 PSComposite(PSInput input) : SV_TARGET {
 constexpr const char* kPostShaderSourceName = "shaders_post";
 constexpr const char* kPostBrightEntry = "PSBright";
 constexpr const char* kPostBlurEntry = "PSBlur";
+constexpr const char* kPostDepthResolveEntry = "PSDepthResolve";
 constexpr const char* kPostCompositeEntry = "PSComposite";
+constexpr const char* kPostSsaoEntry = "PSSsao";
+constexpr const char* kPostSsaoBlurEntry = "PSSsaoBlur";
+constexpr const char* kPostTaaEntry = "PSTaa";
 
 // HLSL compilation: diagnostic labels, entry points and shader model targets.
 constexpr const char* kShaderSourceName = "shaders";
@@ -453,7 +610,9 @@ constexpr float kShadowSlopeScaledBias = 2.0f;
 constexpr float kShadowBorderColor[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
 
 // Post-processing buffer / constant layout.
-constexpr int kPostFloat4Slots = 4 * 4;
+constexpr int kPostFloat4Slots = 6 * 4;
+constexpr int kPostMatrixFloatOffset = kPostFloat4Slots;
+constexpr int kPostMatrixFloatSlots = 32;
 constexpr int kBloomBufferCount = 2;
 constexpr int kBloomDivisor = 2;
 constexpr int kMaxBloomPasses = 2;
@@ -461,7 +620,7 @@ constexpr int kFullscreenTriangleVertices = 3;
 constexpr float kBloomPassSpreadStep = 1.75f;
 
 struct PostConstants {
-    float data[kPostFloat4Slots];
+    float data[kPostFloat4Slots + kPostMatrixFloatSlots];
 };
 
 inline void SetPostFloat4(PostConstants& c, int slot, float x, float y, float z, float w) {
@@ -469,6 +628,53 @@ inline void SetPostFloat4(PostConstants& c, int slot, float x, float y, float z,
     c.data[slot * 4 + 1] = y;
     c.data[slot * 4 + 2] = z;
     c.data[slot * 4 + 3] = w;
+}
+
+inline void SetPostMatrix(PostConstants& c, int floatOffset, const Mat4& matrix) {
+    std::memcpy(c.data + floatOffset, matrix.m, sizeof(matrix.m));
+}
+
+inline float HaltonSequence(uint32_t index, uint32_t base) {
+    float fraction = 1.0f;
+    float result = 0.0f;
+    while (index > 0) {
+        fraction /= static_cast<float>(base);
+        result += fraction * static_cast<float>(index % base);
+        index /= base;
+    }
+    return result;
+}
+
+// Column-major 4x4 Gauss-Jordan inverse used to reconstruct world positions
+// in the temporal reprojection shader.
+inline Mat4 InvertMat4(const Mat4& input) {
+    double a[4][8] = {};
+    for (int r = 0; r < 4; ++r) {
+        for (int c = 0; c < 4; ++c) a[r][c] = input.m[c * 4 + r];
+        a[r][4 + r] = 1.0;
+    }
+    for (int col = 0; col < 4; ++col) {
+        int pivot = col;
+        for (int r = col + 1; r < 4; ++r) {
+            if (std::fabs(a[r][col]) > std::fabs(a[pivot][col])) pivot = r;
+        }
+        if (std::fabs(a[pivot][col]) < 1e-12) return Mat4{};
+        if (pivot != col) {
+            for (int c = 0; c < 8; ++c) std::swap(a[col][c], a[pivot][c]);
+        }
+        const double scale = 1.0 / a[col][col];
+        for (int c = 0; c < 8; ++c) a[col][c] *= scale;
+        for (int r = 0; r < 4; ++r) {
+            if (r == col) continue;
+            const double factor = a[r][col];
+            for (int c = 0; c < 8; ++c) a[r][c] -= factor * a[col][c];
+        }
+    }
+    Mat4 out;
+    for (int r = 0; r < 4; ++r) {
+        for (int c = 0; c < 4; ++c) out.m[c * 4 + r] = static_cast<float>(a[r][4 + c]);
+    }
+    return out;
 }
 }
 }

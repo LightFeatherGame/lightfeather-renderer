@@ -278,43 +278,73 @@ void Renderer::Begin3D(const Render3DParams& params) {
     if (!m_vs3D || !m_ps3D || !m_layout3D || !m_sceneConstants || !m_rasterState3D) {
         if (!Create3DResources()) return;
     }
-    if (m_post.enabled && !m_postVS) {
-        CreatePostProcessResources(); // optional
+    // Post resources are also required when post is off but MSAA is requested,
+    // because the multisampled scene must be resolved before presentation.
+    const bool needOffscreen = m_post.enabled || m_post.msaaSamples > 1;
+    if (needOffscreen && !m_postVS) {
+        CreatePostProcessResources(); // optional; fall back to direct rendering
+    } else if (m_postVS && !m_sceneRtv) {
+        CreatePostProcessTargets();
     }
-    // The depth/stencil view is only needed for 3D; create it lazily so 2D-only
-    // games do not allocate a depth texture/view at all.
-    if (!m_dsv && !CreateDepthStencil()) return;
-    if (!m_rtv || !m_dsv || !m_vs3D || !m_ps3D || !m_layout3D || !m_sceneConstants || !m_rasterState3D) {
-        return;
-    }
+
     m_scene3D = params;
     m_scene3D.pointLightCount = std::min(params.pointLightCount, kMaxPointLights);
     m_scene3D.lightDir = Normalize(params.lightDir);
     if (Length(m_scene3D.lightDir) <= 0.0001f) m_scene3D.lightDir = Vec3{ 0.0f, 1.0f, 0.0f };
-    m_viewProj3D = params.projection * params.view;
+    m_scene3D.nearPlane = (std::max)(params.nearPlane, 0.001f);
+    m_scene3D.farPlane = (std::max)(params.farPlane, m_scene3D.nearPlane + 0.001f);
+
+    // Logical matrices are used for depth reconstruction and temporal
+    // reprojection. A subpixel Halton offset is applied only to the rasterized
+    // projection while TAA accumulates consecutive frames.
+    m_postViewProj3D = params.projection * params.view;
+    Mat4 rasterProjection = params.projection;
+    if (m_taaActive) {
+        const Vec3 cameraDelta = params.cameraPos - m_prevCameraPosTaa;
+        if (m_taaHistoryValid && Length(cameraDelta) > 8.0f) {
+            m_taaHistoryValid = false;
+            m_taaFrameIndex = 0;
+        }
+        const uint32_t sampleIndex = (m_taaFrameIndex % 64u) + 1u;
+        const float jitterX = (HaltonSequence(sampleIndex, 2u) - 0.5f) * 2.0f /
+                              static_cast<float>((std::max)(m_width, 1));
+        const float jitterY = (HaltonSequence(sampleIndex, 3u) - 0.5f) * 2.0f /
+                              static_cast<float>((std::max)(m_height, 1));
+        // In this left-handed projection clip.w == view.z, so column 2 row 0/1
+        // offsets NDC.x/NDC.y by jitter * clip.w.
+        rasterProjection.m[8] += jitterX;
+        rasterProjection.m[9] += jitterY;
+        ++m_taaFrameIndex;
+    }
+    m_prevCameraPosTaa = params.cameraPos;
+    m_viewProj3D = rasterProjection * params.view;
     m_in3D = true;
 
-    // Render into an offscreen target when post-processing is on; End3D will
-    // resolve it through the post chain into the back buffer before 2D UI.
-    m_postActive = m_post.enabled && m_sceneRtv && m_sceneSrv &&
+    ID3D11RenderTargetView* sceneRtv = m_msaaSamples > 1 ? m_msaaRtv.Get() : m_sceneRtv.Get();
+    ID3D11DepthStencilView* sceneDsv = m_msaaSamples > 1 ? m_msaaDepthDsv.Get() : m_postDepthDsv.Get();
+    if (!sceneDsv) sceneDsv = m_dsv.Get();
+    if (!sceneDsv && !CreateDepthStencil()) return;
+    if (!sceneDsv) sceneDsv = m_dsv.Get();
+
+    m_postActive = needOffscreen && sceneRtv && m_sceneRtv && m_sceneSrv &&
                    m_postVS && m_postPSBright && m_postPSBlur &&
-                   m_postPSComposite && m_postConstants;
+                   m_postPSComposite && m_postConstants && sceneDsv;
     if (m_postActive) {
-        ID3D11ShaderResourceView* empty[2] = { nullptr, nullptr };
-        m_context->PSSetShaderResources(kFirstResourceSlot, 2, empty);
+        ID3D11ShaderResourceView* empty[6] = { nullptr, nullptr, nullptr, nullptr, nullptr, nullptr };
+        m_context->PSSetShaderResources(kFirstResourceSlot, 6, empty);
     }
-    ID3D11RenderTargetView* rtv = m_postActive ? m_sceneRtv.Get() : m_rtv.Get();
-    m_context->OMSetRenderTargets(1, &rtv, m_dsv.Get());
+    ID3D11RenderTargetView* rtv = m_postActive ? sceneRtv : m_rtv.Get();
+    m_context->OMSetRenderTargets(1, &rtv, sceneDsv);
     m_context->OMSetDepthStencilState(m_depthState3D.Get(), 0);
     m_context->OMSetBlendState(m_blendState.Get(), kOpaqueBlendFactor, kAllSamplesMask);
     m_context->RSSetState(m_rasterState3D.Get());
     float clearColor[4] = { m_clearColor.r, m_clearColor.g, m_clearColor.b, m_clearColor.a };
-    // When post is inactive we render directly to the backbuffer, which was
-    // already cleared in BeginFrame. Clear only the scene target in post mode.
+    // When rendering directly to the backbuffer it was already cleared in
+    // BeginFrame. Offscreen (post or MSAA) targets must be cleared here.
     if (m_postActive) {
         m_context->ClearRenderTargetView(rtv, clearColor);
     }
-    m_context->ClearDepthStencilView(m_dsv.Get(), D3D11_CLEAR_DEPTH, kDepthClearValue, 0);
+    m_context->ClearDepthStencilView(sceneDsv, D3D11_CLEAR_DEPTH, kDepthClearValue, 0);
 
     D3D11_VIEWPORT vp = {};
     vp.TopLeftX = 0.0f;
@@ -524,12 +554,20 @@ void Renderer::DrawMeshInstanced(MeshId mesh, const Mat4* worlds, const Color* t
 void Renderer::End3D() {
     if (!m_in3D) return;
     m_in3D = false;
-    // Unbind shadow SRV to avoid SRV/DSV hazards on the next shadow pass.
+    // Unbind scene/shadow SRVs before resolving and running post-processing so
+    // no read/write hazard can arise on the freshly rendered targets.
     if (m_context) {
-        ID3D11ShaderResourceView* nullSrv = nullptr;
-        m_context->PSSetShaderResources(0, 1, &nullSrv);
+        ID3D11ShaderResourceView* empty[6] = { nullptr, nullptr, nullptr, nullptr, nullptr, nullptr };
+        m_context->PSSetShaderResources(kFirstResourceSlot, 6, empty);
+        // A source resource must not remain bound to the output merger while
+        // ResolveSubresource copies its samples.
+        m_context->OMSetRenderTargets(0, nullptr, nullptr);
     }
     if (m_postActive) {
+        if (m_msaaSamples > 1 && m_msaaTexture && m_sceneTexture) {
+            m_context->ResolveSubresource(m_sceneTexture.Get(), 0, m_msaaTexture.Get(), 0,
+                                          m_sceneFormat);
+        }
         RenderPostProcess();
         m_postActive = false;
     }

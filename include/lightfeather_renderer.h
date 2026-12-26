@@ -12,7 +12,7 @@ using Microsoft::WRL::ComPtr;
 
 namespace lightfeather {
 
-inline constexpr const char* kRendererVersion = "1.10.0";
+inline constexpr const char* kRendererVersion = "1.11.0";
 inline constexpr uint32_t kMaxPointLights = 4;
 
 struct Color {
@@ -87,6 +87,9 @@ struct Render3DParams {
     float shadowNormalBias = 0.012f;
     float shadowStrength = 0.48f;
     float shadowMapSize = 2048.0f;
+    // Perspective depth range used by screen-space ambient occlusion.
+    float nearPlane = 0.1f;
+    float farPlane = 1000.0f;
 };
 
 // Post-processing applied to the 3D pass before 2D UI/HUD is drawn on top.
@@ -107,6 +110,20 @@ struct PostProcessParams {
     float chromaticAberration = 0.0015f;
     bool fxaa = true;
     bool tonemap = true;
+    // Temporal anti-aliasing accumulates jittered frames using motion-vector
+    // reprojection through the previous camera matrix. taaBlend is the weight
+    // of the new frame (0.05..0.30); 0.10 is a steady, low-ghost default.
+    bool taa = false;
+    float taaBlend = 0.10f;
+    // Screen-space ambient occlusion darkens creases using the resolved depth
+    // buffer. Radius is in world units; intensity scales the multiplied AO.
+    bool ssao = false;
+    float ssaoRadius = 0.90f;
+    float ssaoIntensity = 0.85f;
+    float ssaoBias = 0.025f;
+    // Multisample count requested for the HDR scene target: 1, 2, 4 or 8.
+    // Unsupported counts fall back to the highest supported level and to 1.
+    int msaaSamples = 1;
 };
 
 enum class PostProcessPreset {
@@ -162,6 +179,13 @@ public:
     const PostProcessParams& PostProcess() const { return m_post; }
     void SetPostProcessPreset(PostProcessPreset preset);
     PostProcessPreset GetPostProcessPreset() const { return m_postPreset; }
+    int ActualMSAASamples() const { return m_msaaSamples; }
+    bool IsTaaActive() const { return m_taaActive; }
+    bool IsSsaoActive() const { return m_ssaoActive; }
+    void ResetTemporalHistory() {
+        m_taaHistoryValid = false;
+        m_taaFrameIndex = 0;
+    }
     bool IsPostProcessActive() const {
         return m_post.enabled && m_sceneRtv && m_sceneSrv && m_postVS &&
                m_postPSBright && m_postPSBlur && m_postPSComposite &&
@@ -230,6 +254,8 @@ private:
     void ReleaseShadowResources();
     bool CreatePostProcessResources();
     bool CreatePostProcessTargets();
+    bool CreatePostDepthTarget(int samples);
+    void ReleasePostDepthTargets();
     bool CreateVertexBuffer();
     void ReleaseRenderTarget();
     void ReleaseDepthStencil();
@@ -238,7 +264,8 @@ private:
     bool CreateOffscreenTarget(int width, int height, DXGI_FORMAT format,
                                ComPtr<ID3D11Texture2D>& texture,
                                ComPtr<ID3D11RenderTargetView>& rtv,
-                               ComPtr<ID3D11ShaderResourceView>& srv);
+                               ComPtr<ID3D11ShaderResourceView>& srv,
+                               UINT sampleCount = 1);
     void RenderPostProcess();
     void UpdatePostConstants(const void* data, size_t size);
     void Bind2DPipeline();
@@ -294,6 +321,7 @@ private:
     ComPtr<ID3D11RasterizerState> m_rasterState3D;
     Render3DParams m_scene3D;
     Mat4 m_viewProj3D;
+    Mat4 m_postViewProj3D;
     bool m_in3D = false;
     Color m_clearColor = Color{ 0.0f, 0.0f, 0.0f, 1.0f };
     RenderStats m_stats;
@@ -319,6 +347,7 @@ private:
     bool m_postActive = false;
     int m_bloomWidth = 0;
     int m_bloomHeight = 0;
+    DXGI_FORMAT m_sceneFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
     ComPtr<ID3D11Texture2D> m_sceneTexture;
     ComPtr<ID3D11RenderTargetView> m_sceneRtv;
     ComPtr<ID3D11ShaderResourceView> m_sceneSrv;
@@ -329,7 +358,44 @@ private:
     ComPtr<ID3D11PixelShader> m_postPSBright;
     ComPtr<ID3D11PixelShader> m_postPSBlur;
     ComPtr<ID3D11PixelShader> m_postPSComposite;
+    ComPtr<ID3D11PixelShader> m_postPSSsao;
+    ComPtr<ID3D11PixelShader> m_postPSSsaoBlur;
+    ComPtr<ID3D11PixelShader> m_postPSTaa;
+    ComPtr<ID3D11PixelShader> m_postPSDepthResolve;
     ComPtr<ID3D11Buffer> m_postConstants;
+
+    // Multisampled scene + depth, resolved before SSAO/TAA/post-processing.
+    int m_msaaSamples = 1;
+    ComPtr<ID3D11Texture2D> m_msaaTexture;
+    ComPtr<ID3D11RenderTargetView> m_msaaRtv;
+    ComPtr<ID3D11Texture2D> m_msaaDepthTexture;
+    ComPtr<ID3D11DepthStencilView> m_msaaDepthDsv;
+    ComPtr<ID3D11ShaderResourceView> m_msaaDepthSrv;
+    ComPtr<ID3D11Texture2D> m_postDepthTexture;
+    ComPtr<ID3D11DepthStencilView> m_postDepthDsv;
+    ComPtr<ID3D11ShaderResourceView> m_postDepthSrv;
+    ComPtr<ID3D11Texture2D> m_depthResolveTexture;
+    ComPtr<ID3D11RenderTargetView> m_depthResolveRtv;
+    ComPtr<ID3D11ShaderResourceView> m_depthResolveSrv;
+
+    // Half-resolution SSAO ping-pong targets.
+    int m_ssaoWidth = 0;
+    int m_ssaoHeight = 0;
+    bool m_ssaoActive = false;
+    ComPtr<ID3D11Texture2D> m_ssaoTexture[2];
+    ComPtr<ID3D11RenderTargetView> m_ssaoRtv[2];
+    ComPtr<ID3D11ShaderResourceView> m_ssaoSrv[2];
+
+    // Full-resolution HDR temporal history.
+    bool m_taaActive = false;
+    bool m_taaHistoryValid = false;
+    int m_taaHistoryIndex = 0;
+    uint32_t m_taaFrameIndex = 0;
+    Mat4 m_prevViewProjTaa{};
+    Vec3 m_prevCameraPosTaa{};
+    ComPtr<ID3D11Texture2D> m_taaTexture[2];
+    ComPtr<ID3D11RenderTargetView> m_taaRtv[2];
+    ComPtr<ID3D11ShaderResourceView> m_taaSrv[2];
 
     std::vector<D3D11_RECT> m_clipStack;
     std::vector<ComPtr<ID3D11Texture2D>> m_textures;
